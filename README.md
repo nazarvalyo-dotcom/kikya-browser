@@ -99,7 +99,7 @@ WebView2 ships with Windows 11 and renders the modern web correctly today. Servo
 Goal: as light as possible without breaking the web.
 
 - **Freeze/thaw + lazy restore** (above): only the active tab renders; restored tabs cost nothing until opened.
-- **WebView2 tuning flags** (`with_additional_browser_args`): disables Translate, MediaRouter, SmartScreen UI, background networking, component update, breakpad, field-trial config, sync, default apps, extensions; small disk/media caches (8 MB); caps the JS heap (`--max-old-space-size=512`); limits renderer processes (`--renderer-process-limit=2`).
+- **WebView2 tuning flags** (`with_additional_browser_args`): disables Translate, MediaRouter, SmartScreen UI, background networking, component update, breakpad, field-trial config, sync, default apps, extensions; small disk/media caches (8 MB); caps the JS heap (`--max-old-space-size=512`); limits renderer processes (`--renderer-process-limit=3`); trims pings, device discovery, print preview and speech API. Deliberately non-aggressive: tabs are frozen, never unloaded or muted.
 - **Release profile**: `opt-level=3`, LTO, `codegen-units=1`, stripped binary.
 
 Honest floor: WebView2 still spawns its own browser/renderer/GPU/network processes — that fixed cost is inside Edge's runtime and can't be removed from Rust. Expect roughly 250–300 MB total for one tab, growing moderately per additional tab. Measurements (private bytes, summed over the process tree):
@@ -133,9 +133,15 @@ cargo test
 - **Favicons via Google's service** — a network fetch per host; offline you get letter tiles.
 - **`--renderer-process-limit` / JS heap cap caveats.** The renderer limit is a hint WebView2 may or may not honor; the heap cap trades memory for possible GC pressure on very heavy pages.
 
+## What's new in v0.3.0
+
+- **Liquid Glass Material 3 UI**: the chrome is now real frosted glass — heavy blur + saturation over a rich gradient mesh, specular highlights, light 1px borders and layered elevation shadows on tabs, the address bar and panels.
+- **Gentle RAM tuning**: renderer-process limit (3), no pings, no device discovery / print preview / speech API — on top of the existing freeze/thaw and lazy restore. Nothing is unloaded or muted.
+- **Tab indicator fix**: background tabs are now correctly shown dimmed ("frozen") in the tab strip.
+
 ## Download
 
-Grab `KikyaBrowser-Setup.exe` from the [v0.2.0 release](https://github.com/nazarvalyo-dotcom/kikya-browser/releases/tag/v0.2.0) and run it — it installs per-user to `%LOCALAPPDATA%\Programs\KikyaBrowser`, adds Desktop/Start Menu shortcuts and a standard uninstall entry (Settings → Apps). A portable `kikya-browser.exe` (single self-contained executable, no install) is also attached to each release. Requires Windows 10/11 with the WebView2 Runtime (preinstalled on Windows 11).
+Grab `KikyaBrowser-Setup.exe` from the [v0.3.0 release](https://github.com/nazarvalyo-dotcom/kikya-browser/releases/tag/v0.3.0) and run it — it installs per-user to `%LOCALAPPDATA%\Programs\KikyaBrowser`, adds Desktop/Start Menu shortcuts and a standard uninstall entry (Settings → Apps). A portable `kikya-browser.exe` (single self-contained executable, no install) is also attached to each release. Requires Windows 10/11 with the WebView2 Runtime (preinstalled on Windows 11).
 
 **Updates:** the browser checks GitHub releases on startup (and on demand from the ⋮ menu → "Check for updates"). When a newer version exists, the menu offers "Update to vX.Y.Z" — it downloads the setup exe, restarts into the installer, and preserves your profile (history, bookmarks, cookies) in `%LOCALAPPDATA%\chromium-rust`.
 

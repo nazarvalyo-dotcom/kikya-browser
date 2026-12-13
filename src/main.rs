@@ -73,6 +73,8 @@ const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreen
 --disable-breakpad --disable-field-trial-config \
 --disable-sync --disable-default-apps --no-first-run --disable-extensions \
 --disk-cache-size=8388608 --media-cache-size=8388608 \
+--renderer-process-limit=3 --no-pings \
+--disable-device-discovery-notifications --disable-print-preview --disable-speech-api \
 --js-flags=--max-old-space-size=512";
 /// Regular Chrome User-Agent: Google blocks embedded WebViews
 /// («This browser or app may not be secure»). With a standard UA,
@@ -681,7 +683,10 @@ impl App {
         let state = json!({
             "tabs": self.tabs.iter().map(|t| json!({
                 "id": t.id, "title": t.title, "url": t.url,
-                "loading": t.loading, "frozen": t.engine.is_none(),
+                // Frozen (dimmed in UI) = not yet mounted after a restart
+                // OR a live tab hidden in the background (set_visible(false)).
+                "loading": t.loading,
+                "frozen": t.engine.is_none() || Some(t.id) != self.active_id,
             })).collect::<Vec<_>>(),
             "activeId": self.active_id,
             "maximized": self.maximized,
