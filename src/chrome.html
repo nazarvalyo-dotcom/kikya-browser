@@ -201,6 +201,14 @@
   #star:active{transform:scale(.82)}
   .tab .x{transition:opacity .12s,background .12s,transform .15s var(--md-ease)}
   .tab .x:active{transform:scale(.78)}
+  /* v0.3.2 panel motion: exit animation, title slide, richer item cascade */
+  #panel{transform-origin:top center}
+  #panel.closing{animation:panelOut .18s var(--md-ease) both}
+  @keyframes panelOut{from{opacity:1;transform:translateY(0) scale(1)}to{opacity:0;transform:translateY(-8px) scale(.99)}}
+  #panel.open #panelTitle{animation:titleIn .35s var(--md-ease-out) both}
+  @keyframes titleIn{from{opacity:0;transform:translateX(-8px)}to{opacity:1;transform:translateX(0)}}
+  .empty.enter{animation:fadeUp .3s var(--md-ease-out) both}
+  @keyframes fadeUp{from{opacity:0;transform:translateY(10px) scale(.985)}to{opacity:1;transform:translateY(0) scale(1)}}
 
   @media (prefers-reduced-motion: reduce){
     *{animation-duration:.01ms !important;animation-iteration-count:1 !important;transition-duration:.01ms !important}
@@ -242,7 +250,8 @@
 <script>
   var state = {tabs:[], activeId:null, address:"", canBack:false, canForward:false, loading:false,
                bookmarked:false, bookmarks:[], history:[], downloads:[], maximized:false};
-  var panelKind = null, panelFresh = false, starWasOn = false, prevActiveId = null;
+  var panelKind = null, panelFresh = false, starWasOn = false, prevActiveId = null, panelCloseTimer = null, panelIpcTimer = null;
+  var panelExitMs = window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 180;
   var knownTabs = {}, closingTabs = {};
   var addrDirty = false, addrSuppress = false, tabsSig = '', panelSig = '';
   function displayAddr(full){
@@ -321,7 +330,23 @@
   function renderPanel(){
     var panel=document.getElementById('panel'), list=document.getElementById('panelList'),
         title=document.getElementById('panelTitle');
-    if(!panelKind){ panelSig=''; panel.classList.add('hidden'); panel.classList.remove('open'); panelFresh=false; panel.classList.remove('open'); return; }
+    if(!panelKind){
+      panelSig='';
+      if(panelCloseTimer){ clearTimeout(panelCloseTimer); panelCloseTimer=null; }
+      if(!panel.classList.contains('hidden') && panel.classList.contains('open') && !panel.classList.contains('closing')){
+        panel.classList.add('closing');
+        panelCloseTimer=setTimeout(function(){
+          panel.classList.add('hidden'); panel.classList.remove('open'); panel.classList.remove('closing');
+          panelCloseTimer=null;
+        },panelExitMs);
+      } else if(panel.classList.contains('closing')){
+        /* exit already running: keep the pending hide timer */
+      } else {
+        panel.classList.add('hidden'); panel.classList.remove('open'); panel.classList.remove('closing');
+      }
+      panelFresh=false;
+      return;
+    }
     if(!panelFresh){
       var psig = panelKind+'|'+(state.zoom||1)+'|'+(state.bookmarked?1:0)+'|'+(state.updateState||'')+'|'+(state.updateVersion||'')+'|'+
         JSON.stringify(panelKind==='bookmarks'?state.bookmarks:panelKind==='history'?state.history:panelKind==='downloads'?state.downloads:[]);
@@ -329,13 +354,21 @@
       panelSig = psig;
     }
     list.innerHTML='';
+    if(panelCloseTimer){ clearTimeout(panelCloseTimer); panelCloseTimer=null; }
+    if(panelIpcTimer){ clearTimeout(panelIpcTimer); panelIpcTimer=null; }
+    panel.classList.remove('closing');
     panel.classList.remove('hidden');
-    if(panelFresh && !panel.classList.contains('open')) panel.classList.add('open');
+    if(panelFresh){
+      panel.classList.remove('open'); void panel.offsetWidth; panel.classList.add('open');
+    }
     var items=[], titles={bookmarks:'Bookmarks', history:'History', downloads:'Downloads', menu:'Menu'};
     title.textContent=titles[panelKind]||'';
     if(panelKind==='menu'){
+      var miIdx=0;
       function mi(label, sub, fn, keep){
         var r=el('div', panelFresh?'item enter':'item');
+        if(panelFresh) r.style.animationDelay=(Math.min(miIdx,10)*28)+'ms';
+        miIdx++;
         r.appendChild(el('span','ti',label));
         if(sub) r.appendChild(el('span','ur',sub));
         r.onclick=function(){ if(!keep) closePanel(); fn(); };
@@ -352,9 +385,9 @@
       mi('Reset zoom',pct,function(){ send({type:'zoom_reset'}); },true);
       mi('Zoom in',pct,function(){ send({type:'zoom_in'}); },true);
       list.appendChild(el('div','sep'));
-      mi('Bookmarks','',function(){ panelKind='bookmarks'; panelFresh=true; renderPanel(); });
-      mi('History','',function(){ panelKind='history'; panelFresh=true; renderPanel(); });
-      mi('Downloads','',function(){ panelKind='downloads'; panelFresh=true; renderPanel(); });
+      mi('Bookmarks','',function(){ panelKind='bookmarks'; panelFresh=true; renderPanel(); },true);
+      mi('History','',function(){ panelKind='history'; panelFresh=true; renderPanel(); },true);
+      mi('Downloads','',function(){ panelKind='downloads'; panelFresh=true; renderPanel(); },true);
       list.appendChild(el('div','sep'));
       if(state.updateState==='available' && state.updateVersion){
         mi('Update to v'+state.updateVersion,'Restart to install',function(){ send({type:'install_update'}); });
@@ -375,10 +408,10 @@
     if(panelKind==='bookmarks') items=state.bookmarks;
     if(panelKind==='history') items=state.history;
     if(panelKind==='downloads') items=state.downloads;
-    if(!items.length){ list.appendChild(el('div','empty','Nothing here yet')); panelFresh=false; return; }
+    if(!items.length){ list.appendChild(el('div', panelFresh?'empty enter':'empty','Nothing here yet')); panelFresh=false; return; }
     items.forEach(function(it, idx){
       var row=el('div', panelFresh ? 'item enter' : 'item');
-      if(panelFresh) row.style.animationDelay=(idx*30)+'ms';
+      if(panelFresh) row.style.animationDelay=(Math.min(idx,12)*30)+'ms';
       if(panelKind==='downloads'){
         row.appendChild(el('span','ti', (it.path||it.url||'') + ' — ' + (it.status||'')));
         row.title=it.url||'';
@@ -393,7 +426,12 @@
     });
     panelFresh=false;
   }
-  function closePanel(){ if(panelKind){ panelKind=null; renderPanel(); send({type:'panel', open:false}); } }
+  function closePanel(){
+    if(!panelKind) return;
+    panelKind=null; renderPanel();
+    if(panelIpcTimer) clearTimeout(panelIpcTimer);
+    panelIpcTimer=setTimeout(function(){ panelIpcTimer=null; send({type:'panel', open:false}); }, panelExitMs);
+  }
   function togglePanel(kind){
     if(panelKind===kind){ closePanel(); return; }
     panelKind=kind; panelFresh=true; renderPanel(); send({type:'panel', open:true});
