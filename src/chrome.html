@@ -261,7 +261,7 @@
         title=document.getElementById('panelTitle');
     if(!panelKind){ panelSig=''; panel.classList.add('hidden'); panel.classList.remove('open'); panelFresh=false; panel.classList.remove('open'); return; }
     if(!panelFresh){
-      var psig = panelKind+'|'+(state.zoom||1)+'|'+(state.bookmarked?1:0)+'|'+
+      var psig = panelKind+'|'+(state.zoom||1)+'|'+(state.bookmarked?1:0)+'|'+(state.updateState||'')+'|'+(state.updateVersion||'')+'|'+
         JSON.stringify(panelKind==='bookmarks'?state.bookmarks:panelKind==='history'?state.history:panelKind==='downloads'?state.downloads:[]);
       if(psig===panelSig) return;
       panelSig = psig;
@@ -293,6 +293,20 @@
       mi('Bookmarks','',function(){ panelKind='bookmarks'; panelFresh=true; renderPanel(); });
       mi('History','',function(){ panelKind='history'; panelFresh=true; renderPanel(); });
       mi('Downloads','',function(){ panelKind='downloads'; panelFresh=true; renderPanel(); });
+      list.appendChild(el('div','sep'));
+      if(state.updateState==='available' && state.updateVersion){
+        mi('Update to v'+state.updateVersion,'Restart to install',function(){ send({type:'install_update'}); });
+      } else if(state.updateState==='checking'){
+        mi('Checking for updates…','',function(){},true);
+      } else if(state.updateState==='downloading'){
+        mi('Downloading update…','',function(){},true);
+      } else if(state.updateState==='none'){
+        mi("You're up to date",'',function(){ send({type:'check_update'}); });
+      } else if(state.updateState==='error'){
+        mi('Update check failed','Retry',function(){ send({type:'check_update'}); });
+      } else {
+        mi('Check for updates','',function(){ send({type:'check_update'}); });
+      }
       panelFresh=false;
       return;
     }

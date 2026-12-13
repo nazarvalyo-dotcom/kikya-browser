@@ -78,6 +78,10 @@ const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreen
 /// («This browser or app may not be secure»). With a standard UA,
 /// Sign in with Google works like in real Chrome.
 const CHROME_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+/// Built-in updater: latest release of this repo on GitHub.
+const RELEASES_LATEST_URL: &str =
+    "https://api.github.com/repos/nazarvalyo-dotcom/kikya-browser/releases/latest";
+const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Adds RAM-saving WebView2 arguments (Windows); no-op on other platforms.
 fn with_ram_tuned_args(builder: WebViewBuilder) -> WebViewBuilder {
@@ -231,6 +235,14 @@ enum AppEvent {
     NewWindow(String),
     DownloadStarted(String, String),
     DownloadCompleted(String, Option<String>, bool),
+    /// Update check done: newer version (tag without 'v', installer URL).
+    UpdateFound(String, String),
+    /// Update check done: up to date.
+    UpdateNone,
+    /// Update check/download failed (network etc.).
+    UpdateFailed,
+    /// Installer downloaded to this path: launch it and exit (files unlock).
+    UpdateReady(PathBuf),
 }
 
 // ===================== Data model =====================
@@ -477,6 +489,110 @@ fn unique_download_path(dir: &Path, url: &str) -> PathBuf {
     candidate
 }
 
+// ===================== Built-in updater (GitHub releases) =====================
+
+/// "1.2.3" vs "1.10.0" numeric dotted compare; leading 'v' ignored.
+fn version_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    let parse = |s: &str| {
+        s.trim()
+            .trim_start_matches('v')
+            .split('.')
+            .map(|p| p.parse::<u64>().unwrap_or(0))
+            .collect::<Vec<_>>()
+    };
+    let (va, vb) = (parse(a), parse(b));
+    for i in 0..va.len().max(vb.len()) {
+        let ord = va
+            .get(i)
+            .copied()
+            .unwrap_or(0)
+            .cmp(&vb.get(i).copied().unwrap_or(0));
+        if ord != std::cmp::Ordering::Equal {
+            return ord;
+        }
+    }
+    std::cmp::Ordering::Equal
+}
+
+fn update_agent(timeout_secs: u64) -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .timeout_global(Some(std::time::Duration::from_secs(timeout_secs)))
+        .build()
+        .new_agent()
+}
+
+/// Ok(Some((version, installer_url))) — newer release available.
+/// Ok(None) — already up to date. Err(()) — network/parse failure.
+fn check_latest_release() -> Result<Option<(String, String)>, ()> {
+    let agent = update_agent(15);
+    let mut resp = agent
+        .get(RELEASES_LATEST_URL)
+        .header("User-Agent", format!("KikyaBrowser/{APP_VERSION}"))
+        .header("Accept", "application/vnd.github+json")
+        .call()
+        .map_err(|_| ())?;
+    let text = resp.body_mut().read_to_string().map_err(|_| ())?;
+    let v: Value = serde_json::from_str(&text).map_err(|_| ())?;
+    let tag = v.get("tag_name").and_then(Value::as_str).ok_or(())?;
+    let version = tag.trim_start_matches('v').to_string();
+    if version_cmp(&version, APP_VERSION) != std::cmp::Ordering::Greater {
+        return Ok(None);
+    }
+    let assets = v.get("assets").and_then(Value::as_array).ok_or(())?;
+    fn url_of<'a>(a: &'a Value) -> Option<&'a str> {
+        a.get("browser_download_url").and_then(Value::as_str)
+    }
+    // Prefer the setup installer, fall back to any .exe asset.
+    let pick = assets
+        .iter()
+        .filter(|a| {
+            a.get("name")
+                .and_then(Value::as_str)
+                .is_some_and(|n| n.to_ascii_lowercase().contains("setup"))
+        })
+        .filter_map(url_of)
+        .next()
+        .or_else(|| {
+            assets
+                .iter()
+                .filter(|a| {
+                    a.get("name")
+                        .and_then(Value::as_str)
+                        .is_some_and(|n| n.to_ascii_lowercase().ends_with(".exe"))
+                })
+                .filter_map(url_of)
+                .next()
+        })
+        .ok_or(())?;
+    Ok(Some((version, pick.to_string())))
+}
+
+fn download_installer(url: &str, dest: &Path) -> bool {
+    let agent = update_agent(300);
+    let Ok(mut resp) = agent
+        .get(url)
+        .header("User-Agent", format!("KikyaBrowser/{APP_VERSION}"))
+        .call()
+    else {
+        return false;
+    };
+    let Ok(bytes) = resp.body_mut().read_to_vec() else {
+        return false;
+    };
+    !bytes.is_empty() && std::fs::write(dest, bytes).is_ok()
+}
+
+fn spawn_update_check(proxy: EventLoopProxy<AppEvent>) {
+    std::thread::spawn(move || {
+        let ev = match check_latest_release() {
+            Ok(Some((version, url))) => AppEvent::UpdateFound(version, url),
+            Ok(None) => AppEvent::UpdateNone,
+            Err(()) => AppEvent::UpdateFailed,
+        };
+        let _ = proxy.send_event(ev);
+    });
+}
+
 // ===================== Chrome UI (src/chrome.html, 1:1 Chromium-like design) =====================
 
 const CHROME_HTML: &str = include_str!("chrome.html");
@@ -504,6 +620,9 @@ struct App {
     initial_active: usize,
     closed_tabs: Vec<Entry>,
     find_open: bool,
+    update_version: Option<String>,
+    update_url: Option<String>,
+    update_state: String,
 }
 
 impl App {
@@ -584,6 +703,8 @@ impl App {
             "history": self.history.iter().take(80).collect::<Vec<_>>(),
             "downloads": self.downloads.iter().rev().take(60).collect::<Vec<_>>(),
             "findOpen": self.find_open,
+            "updateVersion": self.update_version,
+            "updateState": self.update_state,
         });
         if let Ok(js) = serde_json::to_string(&state) {
             let _ = chrome.evaluate_script(&format!("window.__rustSetState({js});"));
@@ -1141,8 +1262,40 @@ impl App {
             Some("close_window") => {
                 let _ = self.proxy.send_event(AppEvent::Exit);
             }
+            Some("check_update") => self.check_for_updates(),
+            Some("install_update") => self.install_update(),
             _ => {}
         }
+    }
+
+    fn check_for_updates(&mut self) {
+        if self.update_state == "checking" || self.update_state == "downloading" {
+            return;
+        }
+        self.update_state = "checking".into();
+        self.push_state();
+        spawn_update_check(self.proxy.clone());
+    }
+
+    fn install_update(&mut self) {
+        let Some(url) = self.update_url.clone() else { return };
+        if self.update_state == "downloading" {
+            return;
+        }
+        self.update_state = "downloading".into();
+        self.push_state();
+        let dest = self.profile.join("update").join("KikyaBrowser-Setup.exe");
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            if let Some(parent) = dest.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            if download_installer(&url, &dest) {
+                let _ = proxy.send_event(AppEvent::UpdateReady(dest));
+            } else {
+                let _ = proxy.send_event(AppEvent::UpdateFailed);
+            }
+        });
     }
 
     fn handle_download_completed(&mut self, url: &str, path: Option<String>, ok: bool) {
@@ -1333,6 +1486,30 @@ impl ApplicationHandler<AppEvent> for App {
             AppEvent::DownloadCompleted(url, path, ok) => {
                 self.handle_download_completed(&url, path, ok);
             }
+            AppEvent::UpdateFound(version, url) => {
+                self.update_version = Some(version);
+                self.update_url = Some(url);
+                self.update_state = "available".into();
+                self.push_state();
+            }
+            AppEvent::UpdateNone => {
+                self.update_state = "none".into();
+                self.push_state();
+            }
+            AppEvent::UpdateFailed => {
+                self.update_state = "error".into();
+                self.push_state();
+            }
+            AppEvent::UpdateReady(path) => {
+                // Launch the downloaded installer, then exit so the
+                // running exe unlocks and the installer can replace it.
+                #[cfg(windows)]
+                {
+                    let _ = std::process::Command::new(&path).arg("--silent").spawn();
+                }
+                self.save_session();
+                event_loop.exit();
+            }
         }
     }
 }
@@ -1399,7 +1576,12 @@ fn main() {
         initial_active,
         closed_tabs: Vec::new(),
         find_open: false,
+        update_version: None,
+        update_url: None,
+        // Startup check is spawned below, so the menu shows "Checking…".
+        update_state: "checking".into(),
     };
+    spawn_update_check(app.proxy.clone());
     event_loop.run_app(&mut app).expect("run event loop");
 }
 
@@ -1429,6 +1611,16 @@ mod tests {
     fn normalize_empty_is_home_page() {
         assert_eq!(normalize_url(""), HOME_URL);
         assert_eq!(normalize_url("   "), HOME_URL);
+    }
+
+    #[test]
+    fn version_cmp_numeric() {
+        use std::cmp::Ordering;
+        assert_eq!(version_cmp("0.2.0", "0.2.0"), Ordering::Equal);
+        assert_eq!(version_cmp("v0.2.1", "0.2.0"), Ordering::Greater);
+        assert_eq!(version_cmp("0.10.0", "0.9.9"), Ordering::Greater);
+        assert_eq!(version_cmp("0.2", "0.2.0"), Ordering::Equal);
+        assert_eq!(version_cmp("0.1.9", "0.2.0"), Ordering::Less);
     }
 
     #[test]

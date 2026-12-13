@@ -1,2 +1,4 @@
 /target
 /*.exe
+/installer/target
+/installer/*.exe

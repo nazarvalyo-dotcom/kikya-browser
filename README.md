@@ -69,7 +69,7 @@ WebView2 ships with Windows 11 and renders the modern web correctly today. Servo
 7. **"Sign in with Google"** — pages get a regular desktop Chrome user-agent, so Google doesn't reject the embedded WebView as "insecure".
 8. **Bookmarks & history panels** — bookmark the current page with the star (locked while on insecure http pages), browse history from the toolbar; stored as JSON in the profile.
 9. **Downloads panel** — downloads go to `%USERPROFILE%\Downloads`, with a progress queue, completion state and a toolbar badge.
-10. **⋮ menu** — zoom controls, Bookmarks / History / Downloads.
+10. **⋮ menu** — zoom controls, Bookmarks / History / Downloads, and update status ("Check for updates" / "Update to vX.Y.Z" with one-click install).
 11. **Zoom per tab** — `Ctrl+=` / `Ctrl+-` / `Ctrl+0`, or `Ctrl` + mouse wheel; the level sticks to the tab and is saved with the session.
 12. **Find in page** — `Ctrl+F`, `Enter` / `Shift+Enter`, live match count, `Esc` closes.
 13. **Favicons** — fetched via `google.com/s2/favicons`; a spinner shows while loading, a letter tile otherwise.
@@ -121,7 +121,7 @@ Startup comparison (cold, first frame): Kikya ≈ 474 ms vs Chrome 158 ≈ 758 m
 cargo test
 ```
 
-5 unit tests: address-bar normalization (empty → home, phrase → search, host → https, scheme/localhost kept) and download filename sanitizing/uniqueness.
+6 unit tests: address-bar normalization (empty → home, phrase → search, host → https, scheme/localhost kept), download filename sanitizing/uniqueness, and version comparison for the updater.
 
 ## Honest limitations
 
@@ -135,4 +135,8 @@ cargo test
 
 ## Download
 
-Grab `kikya-browser.exe` from the [v0.2.0 release](https://github.com/nazarvalyo-dotcom/kikya-browser/releases/tag/v0.2.0) — a single self-contained executable, no installer. Requires Windows 10/11 with the WebView2 Runtime (preinstalled on Windows 11).
+Grab `KikyaBrowser-Setup.exe` from the [v0.2.0 release](https://github.com/nazarvalyo-dotcom/kikya-browser/releases/tag/v0.2.0) and run it — it installs per-user to `%LOCALAPPDATA%\Programs\KikyaBrowser`, adds Desktop/Start Menu shortcuts and a standard uninstall entry (Settings → Apps). A portable `kikya-browser.exe` (single self-contained executable, no install) is also attached to each release. Requires Windows 10/11 with the WebView2 Runtime (preinstalled on Windows 11).
+
+**Updates:** the browser checks GitHub releases on startup (and on demand from the ⋮ menu → "Check for updates"). When a newer version exists, the menu offers "Update to vX.Y.Z" — it downloads the setup exe, restarts into the installer, and preserves your profile (history, bookmarks, cookies) in `%LOCALAPPDATA%\chromium-rust`.
+
+Building the installer: the setup stub embeds the browser exe, so `./build_installer.ps1` builds the browser first, then `installer/` (a tiny dependency-free Rust crate), producing `KikyaBrowser-Setup.exe`.
