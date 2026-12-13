@@ -75,7 +75,30 @@ const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreen
 --disk-cache-size=8388608 --media-cache-size=8388608 \
 --renderer-process-limit=3 --no-pings \
 --disable-device-discovery-notifications --disable-print-preview --disable-speech-api \
+--disable-hang-monitor --disable-client-side-phishing-detection \
 --js-flags=--max-old-space-size=512";
+/// Perimeter inset (px): WebViews are shrunk by this on every side so an
+/// 8px frame of the top-level window stays clickable for native resizing.
+const FRAME_INSET: u32 = 8;
+/// Sanitizes a language code for --lang / navigator override (en, uk, zh-CN…).
+fn sanitize_lang(lang: &str) -> String {
+    lang.trim()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+        .take(16)
+        .collect()
+}
+/// JS that makes navigator.language(s) report the chosen site language.
+fn lang_init_script(lang: &str) -> String {
+    let lang = sanitize_lang(lang);
+    if lang.is_empty() {
+        return String::new();
+    }
+    format!(
+        "Object.defineProperty(navigator,'language',{{get:()=>{lang:?},configurable:true}});\
+         Object.defineProperty(navigator,'languages',{{get:()=>[{lang:?}],configurable:true}});"
+    )
+}
 /// Regular Chrome User-Agent: Google blocks embedded WebViews
 /// («This browser or app may not be secure»). With a standard UA,
 /// Sign in with Google works like in real Chrome.
@@ -85,11 +108,19 @@ const RELEASES_LATEST_URL: &str =
     "https://api.github.com/repos/nazarvalyo-dotcom/kikya-browser/releases/latest";
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// Adds RAM-saving WebView2 arguments (Windows); no-op on other platforms.
-fn with_ram_tuned_args(builder: WebViewBuilder) -> WebViewBuilder {
+/// Adds RAM-saving WebView2 arguments (Windows) plus the site language
+/// (--lang drives Accept-Language; takes full effect next launch, since all
+/// WebViews share one WebContext and must agree on browser args).
+/// No-op on other platforms.
+fn with_ram_tuned_args<'a>(builder: WebViewBuilder<'a>, lang: &str) -> WebViewBuilder<'a> {
     #[cfg(windows)]
     {
-        builder.with_additional_browser_args(BROWSER_ARGS)
+        let lang = sanitize_lang(lang);
+        if lang.is_empty() {
+            builder.with_additional_browser_args(BROWSER_ARGS)
+        } else {
+            builder.with_additional_browser_args(&format!("{BROWSER_ARGS} --lang={lang}"))
+        }
     }
     #[cfg(not(windows))]
     {
@@ -284,6 +315,16 @@ struct Tab {
     engine: Option<WryEngine>,
     loading: bool,
     zoom: f32,
+    /// Last (visible, x, y, w, h) sent to the engine — layout skips no-op calls.
+    last_bounds: Option<(bool, i32, i32, u32, u32)>,
+}
+
+/// Persisted preferences (profile/settings.json).
+#[derive(Clone, Serialize, Deserialize, Debug, Default)]
+struct Settings {
+    /// Site language code ("" = system default).
+    #[serde(default)]
+    lang: String,
 }
 
 // ===================== Utilities =====================
@@ -444,7 +485,7 @@ fn normalize_url(input: &str) -> String {
     if !s.contains(' ') && first.contains('.') && !first.starts_with('.') {
         return format!("https://{s}");
     }
-    format!("https://html.duckduckgo.com/html/?q={}", percent_encode(s))
+    format!("https://www.google.com/search?q={}", percent_encode(s))
 }
 
 fn host_of(url: &str) -> String {
@@ -625,6 +666,12 @@ struct App {
     update_version: Option<String>,
     update_url: Option<String>,
     update_state: String,
+    /// Chosen site language ("" = system). Persisted in settings.json.
+    lang: String,
+    /// Language at startup (the one passed via --lang); differs after a switch.
+    startup_lang: String,
+    /// Last chrome WebView rect — layout skips no-op set_bounds calls.
+    last_chrome_rect: Option<(u32, u32, u32, u32)>,
 }
 
 impl App {
@@ -653,24 +700,65 @@ impl App {
         self.tabs.iter().find(|t| Some(t.id) == self.active_id)
     }
 
+    /// Perimeter frame width: all WebViews inset by this on every side
+    /// (0 when maximized) so the top-level window keeps an 8px grabbable
+    /// edge for native resizing + acrylic blur shows through.
+    fn frame_inset(&self) -> u32 {
+        if self.maximized {
+            0
+        } else {
+            FRAME_INSET
+        }
+    }
+
     /// Layout: chrome on top, active tab content below it.
     /// Freeze/thaw: inactive but live tabs are only hidden
     /// (`set_visible(false)` — page frozen, state preserved),
     /// active one shown again in place.
-    fn apply_layout(&self) {
-        let (w, _) = self.size;
-        if let Some(chrome) = &self.chrome {
-            let _ = chrome.set_bounds(Self::rect(0, 0, w, self.chrome_height()));
-        }
-        for tab in &self.tabs {
-            if let Some(engine) = &tab.engine {
-                if Some(tab.id) == self.active_id {
-                    engine.set_visible(true);
-                    engine.set_bounds(Self::rect(0, self.chrome_height(), w, self.content_height()));
-                } else {
-                    engine.set_visible(false);
-                }
+    /// Optimization: bounds/visibility are only sent when they changed.
+    fn apply_layout(&mut self) {
+        let (w, h) = self.size;
+        let inset = self.frame_inset();
+        let inner_w = w.saturating_sub(inset * 2).max(10);
+        let chrome_h = self.chrome_height();
+        let chrome_rect = (inset, inset, inner_w, chrome_h);
+        if self.last_chrome_rect != Some(chrome_rect) {
+            self.last_chrome_rect = Some(chrome_rect);
+            if let Some(chrome) = &self.chrome {
+                let _ = chrome.set_bounds(Self::rect(
+                    chrome_rect.0,
+                    chrome_rect.1,
+                    chrome_rect.2,
+                    chrome_rect.3,
+                ));
             }
+        }
+        let content_y = inset + chrome_h;
+        let content_h = h
+            .saturating_sub(content_y + inset)
+            .max(10);
+        let active_id = self.active_id;
+        for tab in &mut self.tabs {
+            let Some(engine) = &tab.engine else { continue };
+            let visible = Some(tab.id) == active_id;
+            let want = if visible {
+                (true, inset as i32, content_y as i32, inner_w, content_h)
+            } else if let Some(prev) = tab.last_bounds {
+                // Invisible: keep old coords so resize drags don't re-touch it.
+                (false, prev.1, prev.2, prev.3, prev.4)
+            } else {
+                (false, inset as i32, content_y as i32, inner_w, content_h)
+            };
+            if tab.last_bounds == Some(want) {
+                continue;
+            }
+            if visible {
+                engine.set_visible(true);
+                engine.set_bounds(Self::rect(inset, content_y, inner_w, content_h));
+            } else {
+                engine.set_visible(false);
+            }
+            tab.last_bounds = Some(want);
         }
     }
 
@@ -710,6 +798,8 @@ impl App {
             "findOpen": self.find_open,
             "updateVersion": self.update_version,
             "updateState": self.update_state,
+            "lang": self.lang,
+            "langRestart": self.lang != self.startup_lang,
         });
         if let Ok(js) = serde_json::to_string(&state) {
             let _ = chrome.evaluate_script(&format!("window.__rustSetState({js});"));
@@ -722,6 +812,80 @@ impl App {
 
     fn save_history(&self) {
         save_json(&self.profile.join("history.json"), &self.history);
+    }
+
+    fn save_settings(&self) {
+        save_json(
+            &self.profile.join("settings.json"),
+            &Settings {
+                lang: self.lang.clone(),
+            },
+        );
+    }
+
+    /// Switch site language: persist, override navigator.language(s) live on
+    /// mounted engines and reload the active tab so server negotiation
+    /// (Accept-Language via --lang) also updates. Full --lang effect next launch.
+    fn set_language(&mut self, raw: &str) {
+        let lang = sanitize_lang(raw);
+        if lang == self.lang {
+            return;
+        }
+        self.lang = lang.clone();
+        self.save_settings();
+        let script = lang_init_script(&lang);
+        if !script.is_empty() {
+            for tab in &self.tabs {
+                if let Some(engine) = &tab.engine {
+                    let _ = engine.0.evaluate_script(&script);
+                }
+            }
+        }
+        if let Some(id) = self.active_id {
+            if let Some(t) = self.tabs.iter().find(|t| t.id == id) {
+                if let Some(e) = &t.engine {
+                    e.reload();
+                }
+            }
+        }
+        self.push_state();
+    }
+
+    /// Move a tab to a new index (drag & drop reorder on the tab strip).
+    fn move_tab(&mut self, id: u64, index: usize) {
+        let Some(from) = self.tabs.iter().position(|t| t.id == id) else {
+            return;
+        };
+        let to = index.min(self.tabs.len().saturating_sub(1));
+        if from == to {
+            return;
+        }
+        let tab = self.tabs.remove(from);
+        self.tabs.insert(to, tab);
+        self.save_session();
+        self.push_state();
+    }
+
+    /// Tear a tab off into a separate window: spawn this exe with its URL
+    /// (main() opens argv[1]) and close our copy. Last tab: open a fresh
+    /// Google tab first so the app doesn't quit.
+    fn detach_tab(&mut self, id: u64) {
+        let Some(tab) = self.tabs.iter().find(|t| t.id == id) else {
+            return;
+        };
+        let url = if tab.url.is_empty() || tab.url == NTP_URL {
+            HOME_URL.to_string()
+        } else {
+            tab.url.clone()
+        };
+        if self.tabs.len() <= 1 {
+            self.create_tab(None);
+        }
+        if let Ok(exe) = std::env::current_exe() {
+            let _ = std::process::Command::new(exe).arg(&url).spawn();
+        }
+        // Re-activate a neighbour first if needed by close_tab's logic.
+        self.close_tab(id);
     }
 
     /// Save session (tabs + active) for restore after restart.
@@ -778,8 +942,18 @@ impl App {
         );
         let down_dir = self.down_dir.clone();
 
+        let lang = self.lang.clone();
+        let init_script = {
+            let extra = lang_init_script(&lang);
+            if extra.is_empty() {
+                SHORTCUT_SCRIPT.to_string()
+            } else {
+                format!("{SHORTCUT_SCRIPT}\n{extra}")
+            }
+        };
+        let inset = self.frame_inset();
         let mut builder = WebViewBuilder::new_with_web_context(&mut self.web_context);
-        builder = with_ram_tuned_args(builder);
+        builder = with_ram_tuned_args(builder, &lang);
         #[cfg(windows)]
         {
             // Otherwise WebView2 swallows Ctrl+T/W/R/... as browser accelerators,
@@ -787,12 +961,17 @@ impl App {
             builder = builder.with_browser_accelerator_keys(false);
         }
         builder = builder
-            .with_bounds(Self::rect(0, chrome_h, width, content_h))
+            .with_bounds(Self::rect(
+                inset,
+                inset + chrome_h,
+                width.saturating_sub(inset * 2),
+                content_h,
+            ))
             // Standard Chrome UA: Google blocks embedded WebViews
             // («This browser or app may not be secure») — Sign in with Google
             // only works with a regular browser User-Agent.
             .with_user_agent(CHROME_UA)
-            .with_initialization_script(SHORTCUT_SCRIPT)
+            .with_initialization_script(init_script)
             .with_ipc_handler(move |req: Request<String>| {
                 let _ = p_ipc.send_event(AppEvent::PageIpc(id, req.body().clone()));
             })
@@ -887,7 +1066,7 @@ impl App {
     fn create_tab(&mut self, url: Option<String>) -> u64 {
         let id = self.next_id;
         self.next_id += 1;
-        let url = url.unwrap_or_else(|| NTP_URL.into());
+        let url = url.unwrap_or_else(|| HOME_URL.into());
         let title = if url == NTP_URL {
             "New Tab".to_string()
         } else {
@@ -900,6 +1079,7 @@ impl App {
             engine: None,
             loading: true,
             zoom: 1.0,
+            last_bounds: None,
         });
         self.active_id = Some(id);
         self.mount_tab(id);
@@ -1239,6 +1419,27 @@ impl App {
                     self.activate_tab(id);
                 }
             }
+            Some("move_tab") => {
+                let id = v.get("id").and_then(Value::as_u64);
+                let index = v.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
+                if let Some(id) = id { self.move_tab(id, index); }
+            }
+            Some("detach_tab") => {
+                if let Some(id) = v.get("id").and_then(Value::as_u64) {
+                    self.detach_tab(id);
+                }
+            }
+            Some("set_language") => {
+                let lang = v.get("lang").and_then(Value::as_str).unwrap_or("");
+                self.set_language(lang);
+            }
+            Some("resize_window") => {
+                // Fallback edge-drag handles inside chrome (top edge etc.).
+                let dir = v.get("dir").and_then(Value::as_str).unwrap_or("North");
+                if let Some(w) = &self.window {
+                    start_native_resize(w, dir);
+                }
+            }
             Some("toggle_bookmark") => self.toggle_bookmark_active(),
             Some("shortcut") => self.handle_shortcut(&v),
             Some("drag_window") => {
@@ -1342,7 +1543,12 @@ impl ApplicationHandler<AppEvent> for App {
             .with_inner_size(LogicalSize::new(DEFAULT_W, DEFAULT_H))
             .with_window_icon(window_icon())
             // Frameless window: custom caption buttons in the tab strip (as in Chrome).
-            .with_decorations(false);
+            .with_decorations(false)
+            .with_resizable(true)
+            .with_min_inner_size(LogicalSize::new(480, 360))
+            // Transparent top-level window: DWM acrylic shows through the
+            // translucent chrome + 8px perimeter frame (pages stay opaque).
+            .with_transparent(true);
         let window = Arc::new(event_loop.create_window(attrs).expect("create window"));
         self.size = {
             let s = window.inner_size().to_logical::<u32>(window.scale_factor());
@@ -1350,11 +1556,13 @@ impl ApplicationHandler<AppEvent> for App {
         };
         self.window = Some(window.clone());
         apply_rounded_corners(window.as_ref());
+        apply_window_acrylic(window.as_ref());
 
         // Chrome UI: separate WebView over the window (tabs + Chromium-style address bar).
         let proxy = self.proxy.clone();
+        let lang = self.lang.clone();
         let mut chrome_builder = WebViewBuilder::new_with_web_context(&mut self.web_context);
-        chrome_builder = with_ram_tuned_args(chrome_builder);
+        chrome_builder = with_ram_tuned_args(chrome_builder, &lang);
         #[cfg(windows)]
         {
             // Otherwise WebView2 swallows Ctrl+L/T/... and they never reach chrome UI JS.
@@ -1396,6 +1604,7 @@ impl ApplicationHandler<AppEvent> for App {
                     engine: None,
                     loading: false,
                     zoom: if e.zoom > 0.0 { e.zoom } else { 1.0 },
+                    last_bounds: None,
                 });
             }
             let active_idx = saved_active.min(self.tabs.len().saturating_sub(1));
@@ -1549,6 +1758,62 @@ unsafe extern "system" {
         redraw: i32,
     ) -> i32;
     fn IsZoomed(hwnd: *mut std::ffi::c_void) -> i32;
+    // SetWindowCompositionAttribute is not exported by the MSVC SDK import
+    // library, so it is loaded dynamically (see apply_window_acrylic).
+    fn LoadLibraryW(name: *const u16) -> *mut std::ffi::c_void;
+    fn GetProcAddress(module: *mut std::ffi::c_void, name: *const u8) -> *mut std::ffi::c_void;
+    fn SetWindowSubclass(
+        hwnd: *mut std::ffi::c_void,
+        proc_: Option<unsafe extern "system" fn(*mut std::ffi::c_void, u32, usize, isize, usize, usize) -> usize>,
+        id: usize,
+        ref_data: usize,
+    ) -> i32;
+    fn DefSubclassProc(
+        hwnd: *mut std::ffi::c_void,
+        msg: u32,
+        wparam: usize,
+        lparam: isize,
+    ) -> usize;
+    fn GetWindowLongPtrW(hwnd: *mut std::ffi::c_void, index: i32) -> isize;
+    fn SetWindowLongPtrW(hwnd: *mut std::ffi::c_void, index: i32, value: isize) -> isize;
+    fn SetWindowPos(
+        hwnd: *mut std::ffi::c_void,
+        after: *mut std::ffi::c_void,
+        x: i32,
+        y: i32,
+        cx: i32,
+        cy: i32,
+        flags: u32,
+    ) -> i32;
+    fn ScreenToClient(hwnd: *mut std::ffi::c_void, point: *mut POINT) -> i32;
+    fn GetClientRect(hwnd: *mut std::ffi::c_void, rect: *mut RECT) -> i32;
+    fn GetDpiForWindow(hwnd: *mut std::ffi::c_void) -> u32;
+    fn ReleaseCapture() -> i32;
+    fn SendMessageW(hwnd: *mut std::ffi::c_void, msg: u32, wparam: usize, lparam: isize) -> isize;
+}
+
+#[cfg(windows)]
+#[repr(C)]
+struct POINT {
+    x: i32,
+    y: i32,
+}
+
+#[cfg(windows)]
+#[repr(C)]
+struct ACCENT_POLICY {
+    accent_state: u32,
+    accent_flags: u32,
+    gradient_color: u32, // AARRGGBB
+    animation_id: u32,
+}
+
+#[cfg(windows)]
+#[repr(C)]
+struct WINCOMPATTRDATA {
+    attribute: u32, // 19 = WCA_ACCENT_POLICY
+    data: *mut std::ffi::c_void,
+    size_of_data: usize,
 }
 
 #[cfg(windows)]
@@ -1611,6 +1876,148 @@ fn apply_rounded_corners(window: &Window) {
     let _ = window;
 }
 
+// Frameless-window resize: WebView children cover the window edges, so we
+// subclass the top-level window and answer WM_NCHITTEST with HT* sizing
+// codes within the 8px perimeter frame (WebViews are inset by FRAME_INSET,
+// leaving that strip to the window itself). DefSubclassProc runs the
+// standard modal sizing loop. While maximized everything is HTCLIENT.
+#[cfg(windows)]
+unsafe extern "system" fn resize_subclass_proc(
+    hwnd: *mut std::ffi::c_void,
+    msg: u32,
+    wparam: usize,
+    lparam: isize,
+    _uid: usize,
+    _ref_data: usize,
+) -> usize {
+    unsafe {
+        const WM_NCHITTEST: u32 = 0x0084;
+        if msg != WM_NCHITTEST {
+            return DefSubclassProc(hwnd, msg, wparam, lparam);
+        }
+        if IsZoomed(hwnd) != 0 {
+            return 1; // HTCLIENT
+        }
+        let dpi = GetDpiForWindow(hwnd).max(96) as i32;
+        let border = (FRAME_INSET as i32 * dpi / 96).max(8);
+        // lparam packs signed screen coords in low/high words.
+        let mut pt = POINT {
+            x: lparam as i16 as i32,
+            y: (lparam >> 16) as i16 as i32,
+        };
+        if ScreenToClient(hwnd, &mut pt) == 0 {
+            return 1;
+        }
+        let mut rect = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+        if GetClientRect(hwnd, &mut rect) == 0 {
+            return 1;
+        }
+    let left = pt.x < border;
+    let right = pt.x >= rect.right - border;
+    let top = pt.y < border;
+    let bottom = pt.y >= rect.bottom - border;
+    #[allow(clippy::match_like_matches_macro)]
+    match (left, right, top, bottom) {
+        (true, _, true, _) => 13,   // HTTOPLEFT
+        (_, true, true, _) => 14,   // HTTOPRIGHT
+        (true, _, _, true) => 16,   // HTBOTTOMLEFT
+        (_, true, _, true) => 17,   // HTBOTTOMRIGHT
+        (true, _, _, _) => 10,      // HTLEFT
+        (_, true, _, _) => 11,      // HTRIGHT
+        (_, _, true, _) => 12,      // HTTOP
+        (_, _, _, true) => 15,      // HTBOTTOM
+        _ => 1,                     // HTCLIENT
+        }
+    }
+}
+
+// Whole-window acrylic blur + native resize for the frameless window.
+// Acrylic applies to the whole top-level window; opaque WebView children
+// cover most of it, so it shows through the translucent chrome and the
+// 8px perimeter frame (window drag/resize area).
+fn apply_window_acrylic(window: &Window) {
+    #[cfg(windows)]
+    unsafe {
+        use std::ffi::c_void;
+        use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        let Ok(handle) = window.window_handle() else {
+            return;
+        };
+        let RawWindowHandle::Win32(win32) = handle.as_raw() else {
+            return;
+        };
+        let hwnd = win32.hwnd.get() as *mut c_void;
+        // Make the window resizable at the OS level despite no frame.
+        const GWL_STYLE: i32 = -16;
+        const WS_THICKFRAME: isize = 0x0004_0000;
+        const WS_MAXIMIZEBOX: isize = 0x0001_0000;
+        let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+        SetWindowLongPtrW(hwnd, GWL_STYLE, style | WS_THICKFRAME | WS_MAXIMIZEBOX);
+        // SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER
+        SetWindowPos(hwnd, std::ptr::null_mut(), 0, 0, 0, 0, 0x0020 | 0x0002 | 0x0001 | 0x0004);
+        SetWindowSubclass(hwnd, Some(resize_subclass_proc), 1, 0);
+        // DWM acrylic: ACCENT_ENABLE_ACRYLICBLURBEHIND (undocumented
+        // SetWindowCompositionAttribute, WCA_ACCENT_POLICY = 19).
+        let mut accent = ACCENT_POLICY {
+            accent_state: 4,
+            accent_flags: 2,
+            gradient_color: 0xA6121318, // AARRGGBB dark translucent tint
+            animation_id: 0,
+        };
+        let mut data = WINCOMPATTRDATA {
+            attribute: 19,
+            data: &mut accent as *mut ACCENT_POLICY as *mut c_void,
+            size_of_data: std::mem::size_of::<ACCENT_POLICY>(),
+        };
+        // SetWindowCompositionAttribute is undocumented and missing from the
+        // SDK import library — resolve it at runtime via GetProcAddress.
+        let user32_name: Vec<u16> = "user32.dll\0".encode_utf16().collect();
+        let user32 = LoadLibraryW(user32_name.as_ptr());
+        if !user32.is_null() {
+            let proc = GetProcAddress(user32, b"SetWindowCompositionAttribute\0".as_ptr());
+            if !proc.is_null() {
+                let set_wca: unsafe extern "system" fn(*mut c_void, *mut WINCOMPATTRDATA) -> i32 =
+                    std::mem::transmute(proc);
+                set_wca(hwnd, &mut data);
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = window;
+}
+
+// Start native modal resize from a chrome edge handle (Win32 classic:
+// ReleaseCapture + WM_SYSCOMMAND/SC_SIZE|HTxxx). winit 0.30 has no
+// start_resize_drag, so chrome fallback handles go through here.
+fn start_native_resize(window: &Window, dir: &str) {
+    #[cfg(windows)]
+    unsafe {
+        use std::ffi::c_void;
+        use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        let ht: usize = match dir {
+            "North" => 12,
+            "South" => 15,
+            "West" => 10,
+            "East" => 11,
+            "NorthWest" => 13,
+            "NorthEast" => 14,
+            "SouthWest" => 16,
+            "SouthEast" => 17,
+            _ => 12,
+        };
+        if let Ok(handle) = window.window_handle() {
+            if let RawWindowHandle::Win32(win32) = handle.as_raw() {
+                let hwnd = win32.hwnd.get() as *mut c_void;
+                ReleaseCapture();
+                // WM_SYSCOMMAND=0x0112, SC_SIZE=0xF000
+                SendMessageW(hwnd, 0x0112, 0xF000 | ht, 0);
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = (window, dir);
+}
+
 fn window_icon() -> Option<winit::window::Icon> {
     #[cfg(windows)]
     {
@@ -1639,6 +2046,8 @@ fn main() {
     let history: Vec<Entry> = load_json(&profile.join("history.json"));
     // Previous session: tabs restore lazily (only the active one mounts immediately).
     let session: Option<Session> = load_json(&profile.join("session.json"));
+    let settings: Settings = load_json(&profile.join("settings.json"));
+    let lang = sanitize_lang(&settings.lang);
     let (initial_tabs, initial_active) = match session {
         Some(s) if !s.tabs.is_empty() => (s.tabs, s.active),
         _ => (Vec::new(), 0),
@@ -1676,6 +2085,9 @@ fn main() {
         update_url: None,
         // Startup check is spawned below, so the menu shows "Checking…".
         update_state: "checking".into(),
+        lang: lang.clone(),
+        startup_lang: lang,
+        last_chrome_rect: None,
     };
     spawn_update_check(app.proxy.clone());
     event_loop.run_app(&mut app).expect("run event loop");
@@ -1700,7 +2112,7 @@ mod tests {
     #[test]
     fn normalize_phrase_becomes_search() {
         let u = normalize_url("rust browser");
-        assert!(u.starts_with("https://html.duckduckgo.com/html/?q="), "{u}");
+        assert!(u.starts_with("https://www.google.com/search?q="), "{u}");
     }
 
     #[test]

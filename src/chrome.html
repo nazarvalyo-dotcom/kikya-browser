@@ -8,7 +8,8 @@
     --md-surface:#131314;--md-surface-dim:#131314;
     --md-container-low:#1b1b1f;--md-container:rgba(30,31,34,.78);--md-container-high:#282a2d;--md-container-highest:#333537;
     --md-on-surface:#e3e3e3;--md-on-variant:#c4c7c5;--md-outline:#8e918f;--md-outline-var:#44484b;
-    --md-ease:cubic-bezier(.2,0,0,1);--md-ease-out:cubic-bezier(.05,.7,.1,1)}
+    --md-ease:cubic-bezier(.2,0,0,1);--md-ease-out:cubic-bezier(.16,1,.3,1);
+    --md-jelly:cubic-bezier(.34,1.8,.64,1);--md-spring:cubic-bezier(.22,1.6,.36,1)}
   body{
     font-family:Roboto,"Segoe UI Variable Text","Segoe UI",system-ui,Arial,sans-serif;color:var(--md-on-surface);user-select:none;
     background:radial-gradient(900px 520px at 12% -10%,rgba(0,74,119,.55),transparent 60%),radial-gradient(900px 560px at 92% 112%,rgba(84,55,102,.45),transparent 60%),var(--md-surface);
@@ -23,12 +24,13 @@
     background:var(--md-container);backdrop-filter:blur(18px) saturate(1.4);-webkit-backdrop-filter:blur(18px) saturate(1.4);
     border-bottom:1px solid var(--md-outline-var);flex:0 0 auto}
   .tab{position:relative;display:flex;align-items:center;gap:8px;max-width:230px;min-width:104px;height:32px;
+    touch-action:none;
     padding:0 10px 0 12px;border-radius:16px;color:var(--md-on-variant);font-size:12px;cursor:pointer;
     flex:0 1 230px;overflow:hidden;background:transparent;
     transition:background .25s var(--md-ease),opacity .2s ease,transform .25s var(--md-ease),min-width .25s var(--md-ease),padding .25s var(--md-ease),flex-basis .3s var(--md-ease)}
   .tab:hover{background:var(--md-container-high)}
   .tab.active{background:var(--md-container-highest);color:var(--md-on-surface);box-shadow:0 2px 8px rgba(0,0,0,.35)}
-  .tab.enter{animation:tabIn .28s var(--md-ease) both}
+  .tab.enter{animation:tabIn .38s var(--md-jelly) both}
   .tab.closing{opacity:0 !important;transform:scale(.9);min-width:0 !important;padding-left:0;padding-right:0;flex-basis:0}
   .tab.off{opacity:.55}
   @keyframes tabIn{from{opacity:0;transform:translateY(6px) scale(.97)}to{opacity:1;transform:translateY(0) scale(1)}}
@@ -193,7 +195,7 @@
   /* v0.3.1 motion: findbar slide-in + press feedback (reduced-motion block below disables all) */
   #findbar:not(.hidden){animation:findIn .24s var(--md-ease-out) both}
   @keyframes findIn{from{opacity:0;transform:translateY(-12px)}to{opacity:1;transform:translateY(0)}}
-  .tab{transition:background .25s var(--md-ease),border-color .25s var(--md-ease),box-shadow .25s var(--md-ease),opacity .2s ease,transform .25s var(--md-ease),min-width .25s var(--md-ease),padding .25s var(--md-ease),flex-basis .3s var(--md-ease)}
+  .tab{transition:background .25s var(--md-ease),border-color .25s var(--md-ease),box-shadow .25s var(--md-ease),opacity .2s ease,transform .34s var(--md-spring),min-width .25s var(--md-ease),padding .25s var(--md-ease),flex-basis .3s var(--md-ease)}
   .btn{transition:background .25s var(--md-ease),opacity .2s ease,transform .16s var(--md-ease),color .2s ease}
   .btn:active{transform:scale(.88)}
   .cap{transition:background .2s var(--md-ease),transform .15s var(--md-ease)}
@@ -209,6 +211,25 @@
   @keyframes titleIn{from{opacity:0;transform:translateX(-8px)}to{opacity:1;transform:translateX(0)}}
   .empty.enter{animation:fadeUp .3s var(--md-ease-out) both}
   @keyframes fadeUp{from{opacity:0;transform:translateY(10px) scale(.985)}to{opacity:1;transform:translateY(0) scale(1)}}
+
+  /* tab drag & drop: lift the dragged tab, mark the drop slot, preview tear-off */
+  .tab.dragging{z-index:6;transition:none;cursor:grabbing;
+    box-shadow:inset 0 1px 0 rgba(255,255,255,.25),0 10px 28px rgba(0,0,0,.5)}
+  .tab.dragging.tearing{box-shadow:inset 0 1px 0 rgba(255,255,255,.25),0 0 0 2px var(--md-primary),0 14px 34px rgba(0,0,0,.55)}
+  .tab.drop-before::before,.tab.drop-after::after{content:"";position:absolute;top:4px;bottom:4px;width:3px;
+    border-radius:2px;background:var(--md-primary);box-shadow:0 0 8px rgba(168,199,250,.8)}
+  .tab.drop-before::before{left:-4px}
+  .tab.drop-after::after{right:-4px}
+  .item .check{flex:0 0 auto;width:18px;text-align:center;color:var(--md-primary);font-weight:700;
+    animation:pop .35s var(--md-jelly) both}
+  .item.sel .ti{color:var(--md-primary);font-weight:600}
+  /* invisible fallback resize zones inside the chrome (native subclass covers the perimeter) */
+  .edge{position:fixed;z-index:50}
+  #edgeN{top:0;left:14px;right:14px;height:6px;cursor:ns-resize}
+  #edgeS{bottom:0;left:14px;right:14px;height:6px;cursor:ns-resize}
+  #edgeW{left:0;top:14px;bottom:14px;width:6px;cursor:ew-resize}
+  #edgeE{right:0;top:14px;bottom:14px;width:6px;cursor:ew-resize}
+  body.maximized .edge{display:none}
 
   @media (prefers-reduced-motion: reduce){
     *{animation-duration:.01ms !important;animation-iteration-count:1 !important;transition-duration:.01ms !important}
@@ -247,6 +268,10 @@
     <button class="btn" id="findClose" title="Close (Esc)"><svg class="f" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg></button>
   </div>
   <div id="panel" class="hidden"><div id="panelTitle"></div><div id="panelList"></div></div>
+  <div class="edge" id="edgeN" data-dir="North"></div>
+  <div class="edge" id="edgeS" data-dir="South"></div>
+  <div class="edge" id="edgeW" data-dir="West"></div>
+  <div class="edge" id="edgeE" data-dir="East"></div>
 <script>
   var state = {tabs:[], activeId:null, address:"", canBack:false, canForward:false, loading:false,
                bookmarked:false, bookmarks:[], history:[], downloads:[], maximized:false};
@@ -254,6 +279,10 @@
   var panelExitMs = window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 180;
   var knownTabs = {}, closingTabs = {};
   var addrDirty = false, addrSuppress = false, tabsSig = '', panelSig = '';
+  var tabDrag = null, suppressTabClick = false;
+  var LANGS = [['','System default'],['en','English'],['uk','Українська'],['ru','Русский'],
+               ['de','Deutsch'],['es','Español'],['fr','Français'],['pl','Polski'],
+               ['zh-CN','中文'],['ja','日本語']];
   function displayAddr(full){
     var a = full || '';
     if(a.indexOf('https://')===0) a = a.slice(8);
@@ -280,6 +309,59 @@
     var nx=state.tabs[(i+dir+n)%n]; if(nx) send({type:'activate_tab', id:nx.id});
   }
 
+  function clearDropMarks(){
+    document.querySelectorAll('.tab.drop-before,.tab.drop-after').forEach(function(n){
+      n.classList.remove('drop-before'); n.classList.remove('drop-after');
+    });
+  }
+  function tabDragMove(ev){
+    if(!tabDrag) return;
+    var d=tabDrag;
+    if(!d.el.parentNode){ window.removeEventListener('pointermove', tabDragMove); tabDrag=null; return; }
+    d.dx=ev.clientX-d.startX; d.dy=ev.clientY-d.startY;
+    if(!d.dragging && Math.hypot(d.dx,d.dy)>6){
+      d.dragging=true; d.el.classList.add('dragging');
+    }
+    if(!d.dragging) return;
+    ev.preventDefault();
+    var dy=Math.max(-4, Math.min(d.dy, 120));
+    d.el.style.transform='translate('+d.dx+'px,'+dy+'px) scale(1.03)';
+    clearDropMarks();
+    if(d.dy>80){
+      d.target=-2; d.el.classList.add('tearing');
+      return;
+    }
+    d.el.classList.remove('tearing');
+    // Insertion slot among the *other* tabs — under Rust's remove-then-insert
+    // semantics this equals the tab's final index in the strip.
+    var others=[], pos=0;
+    document.querySelectorAll('#tabs .tab').forEach(function(n){
+      if(n!==d.el) others.push(n);
+    });
+    pos=others.length;
+    for(var i=0;i<others.length;i++){
+      var r=others[i].getBoundingClientRect();
+      if(ev.clientX < r.left + r.width/2){ pos=i; break; }
+    }
+    d.target=pos;
+    if(pos<others.length) others[pos].classList.add('drop-before');
+    else if(others.length) others[others.length-1].classList.add('drop-after');
+  }
+  function tabDragUp(ev){
+    window.removeEventListener('pointermove', tabDragMove);
+    if(!tabDrag) return;
+    var d=tabDrag; tabDrag=null;
+    clearDropMarks();
+    d.el.classList.remove('dragging','tearing');
+    d.el.style.transform='';
+    if(!d.dragging) return;
+    // The pointerup is followed by a click on the tab — swallow it.
+    suppressTabClick=true;
+    setTimeout(function(){ suppressTabClick=false; }, 350);
+    if(d.target===-2) send({type:'detach_tab', id:d.id});
+    else if(d.target>=0 && d.target!==d.from) send({type:'move_tab', id:d.id, index:d.target});
+  }
+
   function renderTabs(){
     var sig = state.activeId+'|'+Object.keys(closingTabs).sort().join(',')+'|'+
       state.tabs.map(function(tb){ return tb.id+':'+tb.title+':'+tb.url+':'+(tb.loading?1:0)+':'+(tb.frozen?1:0); }).join(';');
@@ -295,7 +377,8 @@
       if(closingTabs[tb.id]) cls+=' closing';
       if(tb.frozen && tb.id!==state.activeId) cls+=' off';
       var t=el('div',cls);
-      t.title = tb.frozen&&tb.id!==state.activeId ? (tb.url||'') + '\n(tab frozen — click to restore)' : (tb.url||'');
+      t.title = (tb.frozen&&tb.id!==state.activeId ? (tb.url||'') + '\n(tab frozen — click to restore)' : (tb.url||''))
+        + '\nDrag to reorder · drag down or right-click for a new window';
       if(tb.loading){ t.appendChild(el('span','spin')); }
       else{
         var label=(tb.title||tb.url||'?').trim();
@@ -316,8 +399,21 @@
         if(closingTabs[tb.id]) return; closingTabs[tb.id]=1; t.classList.add('closing');
         setTimeout(function(){ delete closingTabs[tb.id]; tabsSig=''; send({type:'close_tab', id:tb.id}); }, 210); };
       t.appendChild(x);
-      t.onclick=function(){ send({type:'activate_tab', id:tb.id}); };
+      t.onclick=function(){
+        if(suppressTabClick){ suppressTabClick=false; return; }
+        send({type:'activate_tab', id:tb.id});
+      };
       t.onauxclick=function(ev){ if(ev.button===1) send({type:'close_tab', id:tb.id}); };
+      t.oncontextmenu=function(ev){ ev.preventDefault(); send({type:'detach_tab', id:tb.id}); };
+      t.onpointerdown=function(ev){
+        if(ev.button!==0) return;
+        if(ev.target.closest && ev.target.closest('.x')) return;
+        var from=-1; state.tabs.forEach(function(x,k){ if(x.id===tb.id) from=k; });
+        tabDrag={id:tb.id, el:t, startX:ev.clientX, startY:ev.clientY, dx:0, dy:0,
+                 dragging:false, target:-1, from:from};
+        window.addEventListener('pointermove', tabDragMove);
+        window.addEventListener('pointerup', tabDragUp, {once:true});
+      };
       bar.appendChild(t);
     });
     var n=el('button',null); n.id='newtab'; n.innerHTML=SVG_PLUS; n.title='New tab (Ctrl+T)';
@@ -348,7 +444,7 @@
       return;
     }
     if(!panelFresh){
-      var psig = panelKind+'|'+(state.zoom||1)+'|'+(state.bookmarked?1:0)+'|'+(state.updateState||'')+'|'+(state.updateVersion||'')+'|'+
+      var psig = panelKind+'|'+(state.zoom||1)+'|'+(state.bookmarked?1:0)+'|'+(state.updateState||'')+'|'+(state.updateVersion||'')+'|'+(state.lang||'')+'|'+(state.langRestart?1:0)+'|'+(state.activeId||'')+'|'+
         JSON.stringify(panelKind==='bookmarks'?state.bookmarks:panelKind==='history'?state.history:panelKind==='downloads'?state.downloads:[]);
       if(psig===panelSig) return;
       panelSig = psig;
@@ -365,10 +461,11 @@
     title.textContent=titles[panelKind]||'';
     if(panelKind==='menu'){
       var miIdx=0;
-      function mi(label, sub, fn, keep){
-        var r=el('div', panelFresh?'item enter':'item');
+      function mi(label, sub, fn, keep, checked){
+        var r=el('div', (panelFresh?'item enter':'item')+(checked?' sel':''));
         if(panelFresh) r.style.animationDelay=(Math.min(miIdx,10)*28)+'ms';
         miIdx++;
+        if(checked) r.appendChild(el('span','check','✓'));
         r.appendChild(el('span','ti',label));
         if(sub) r.appendChild(el('span','ur',sub));
         r.onclick=function(){ if(!keep) closePanel(); fn(); };
@@ -379,6 +476,7 @@
       mi('Reopen closed tab','Ctrl+Shift+T',function(){ send({type:'reopen_closed'}); });
       mi('Find in page','Ctrl+F',function(){ send({type:'find_open'}); });
       mi('Home page','Ctrl+H',function(){ send({type:'home'}); });
+      if(state.activeId!=null) mi('Open tab in new window','',function(){ send({type:'detach_tab', id:state.activeId}); });
       mi(state.bookmarked?'Remove bookmark':'Add bookmark','Ctrl+D',function(){ send({type:'toggle_bookmark'}); });
       list.appendChild(el('div','sep'));
       mi('Zoom out',pct,function(){ send({type:'zoom_out'}); },true);
@@ -388,6 +486,16 @@
       mi('Bookmarks','',function(){ panelKind='bookmarks'; panelFresh=true; renderPanel(); },true);
       mi('History','',function(){ panelKind='history'; panelFresh=true; renderPanel(); },true);
       mi('Downloads','',function(){ panelKind='downloads'; panelFresh=true; renderPanel(); },true);
+      list.appendChild(el('div','sep'));
+      var curLang=state.lang||'', curName='';
+      LANGS.forEach(function(l){ if(l[0]===curLang) curName=l[1]; });
+      mi('Site language', curName||curLang||'System default', function(){}, true);
+      LANGS.forEach(function(l){
+        (function(code,label){
+          mi(label, code, function(){ send({type:'set_language', lang:code}); }, true, code===curLang);
+        })(l[0], l[1]);
+      });
+      if(state.langRestart) mi('Restart browser to fully apply','',function(){},true);
       list.appendChild(el('div','sep'));
       if(state.updateState==='available' && state.updateVersion){
         mi('Update to v'+state.updateVersion,'Restart to install',function(){ send({type:'install_update'}); });
@@ -483,6 +591,7 @@
     star.classList.toggle('on', !!s.bookmarked);
     if(s.bookmarked && !starWasOn){ star.classList.remove('pop'); void star.offsetWidth; star.classList.add('pop'); }
     starWasOn=!!s.bookmarked;
+    document.body.classList.toggle('maximized', !!s.maximized);
     document.getElementById('capMaxIco').style.display = s.maximized ? 'none' : '';
     document.getElementById('capRestore').style.display = s.maximized ? '' : 'none';
     document.getElementById('capMax').title = s.maximized ? 'Restore' : 'Maximize';
@@ -510,6 +619,12 @@
   document.getElementById('capMin').onclick=function(){ send({type:'minimize'}); };
   document.getElementById('capMax').onclick=function(){ send({type:'toggle_maximize'}); };
   document.getElementById('capClose').onclick=function(){ send({type:'close_window'}); };
+
+  document.querySelectorAll('.edge').forEach(function(edge){
+    edge.addEventListener('mousedown', function(e){
+      if(e.button===0) send({type:'resize_window', dir:edge.dataset.dir});
+    });
+  });
 
   var tabsBar=document.getElementById('tabs');
   tabsBar.addEventListener('mousedown', function(e){
