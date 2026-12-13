@@ -1349,6 +1349,7 @@ impl ApplicationHandler<AppEvent> for App {
             (s.width, s.height)
         };
         self.window = Some(window.clone());
+        apply_rounded_corners(window.as_ref());
 
         // Chrome UI: separate WebView over the window (tabs + Chromium-style address bar).
         let proxy = self.proxy.clone();
@@ -1425,6 +1426,7 @@ impl ApplicationHandler<AppEvent> for App {
                         self.maximized = m;
                         max_changed = true;
                     }
+                    apply_rounded_corners(w.as_ref());
                 }
                 self.apply_layout();
                 if max_changed {
@@ -1519,7 +1521,96 @@ impl ApplicationHandler<AppEvent> for App {
     }
 }
 
-/// Window icon from embedded PNG (assets/icon.png). None on non-Windows.
+// Window icon from embedded PNG (assets/icon.png). None on non-Windows.
+// Rounded window corners: the frameless window is square by default.
+// Windows 11: DWMWA_WINDOW_CORNER_PREFERENCE = DWMWCP_ROUND (DWM also
+// un-rounds automatically when maximized). Older Windows: clip the window
+// with a rounded-rectangle region, reapplied on resize, cleared maximized.
+#[cfg(windows)]
+unsafe extern "system" {
+    fn DwmSetWindowAttribute(
+        hwnd: *mut std::ffi::c_void,
+        attr: u32,
+        value: *const std::ffi::c_void,
+        size: u32,
+    ) -> i32;
+    fn GetWindowRect(hwnd: *mut std::ffi::c_void, rect: *mut RECT) -> i32;
+    fn CreateRoundRectRgn(
+        x1: i32,
+        y1: i32,
+        x2: i32,
+        y2: i32,
+        width_ellipse: i32,
+        height_ellipse: i32,
+    ) -> *mut std::ffi::c_void;
+    fn SetWindowRgn(
+        hwnd: *mut std::ffi::c_void,
+        region: *mut std::ffi::c_void,
+        redraw: i32,
+    ) -> i32;
+    fn IsZoomed(hwnd: *mut std::ffi::c_void) -> i32;
+}
+
+#[cfg(windows)]
+#[repr(C)]
+struct RECT {
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+}
+
+fn apply_rounded_corners(window: &Window) {
+    #[cfg(windows)]
+    unsafe {
+        use std::ffi::c_void;
+        use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        let Ok(handle) = window.window_handle() else {
+            return;
+        };
+        let RawWindowHandle::Win32(win32) = handle.as_raw() else {
+            return;
+        };
+        let hwnd = win32.hwnd.get() as *mut c_void;
+        let preference: u32 = 2; // DWMWCP_ROUND
+        let hr = DwmSetWindowAttribute(
+            hwnd,
+            33, // DWMWA_WINDOW_CORNER_PREFERENCE
+            &preference as *const u32 as *const c_void,
+            4,
+        );
+        if hr == 0 {
+            return; // Windows 11: DWM handles rounding (and maximize) itself.
+        }
+        if IsZoomed(hwnd) != 0 {
+            SetWindowRgn(hwnd, std::ptr::null_mut(), 1);
+            return;
+        }
+        let mut rect = RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        if GetWindowRect(hwnd, &mut rect) != 0 {
+            // +1 on right/bottom: region bounds are exclusive; 28px ellipse = 14px radius.
+            let region = CreateRoundRectRgn(
+                rect.left,
+                rect.top,
+                rect.right + 1,
+                rect.bottom + 1,
+                28,
+                28,
+            );
+            if !region.is_null() {
+                SetWindowRgn(hwnd, region, 1); // window owns the region now
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = window;
+}
+
 fn window_icon() -> Option<winit::window::Icon> {
     #[cfg(windows)]
     {

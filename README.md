@@ -133,6 +133,11 @@ cargo test
 - **Favicons via Google's service** — a network fetch per host; offline you get letter tiles.
 - **`--renderer-process-limit` / JS heap cap caveats.** The renderer limit is a hint WebView2 may or may not honor; the heap cap trades memory for possible GC pressure on very heavy pages.
 
+## What's new in v0.3.1
+
+- **Rounded window corners**: the frameless window now has smooth rounded corners (native DWM rounding on Windows 11; a rounded-rectangle clip on Windows 10), including over the page content.
+- **Motion polish**: find bar slides in, buttons/caption controls/star/tab-close give a tactile press feedback, and tab activation animates shadow/border — all disabled under `prefers-reduced-motion`.
+
 ## What's new in v0.3.0
 
 - **Liquid Glass Material 3 UI**: the chrome is now real frosted glass — heavy blur + saturation over a rich gradient mesh, specular highlights, light 1px borders and layered elevation shadows on tabs, the address bar and panels.
@@ -141,7 +146,7 @@ cargo test
 
 ## Download
 
-Grab `KikyaBrowser-Setup.exe` from the [v0.3.0 release](https://github.com/nazarvalyo-dotcom/kikya-browser/releases/tag/v0.3.0) and run it — it installs per-user to `%LOCALAPPDATA%\Programs\KikyaBrowser`, adds Desktop/Start Menu shortcuts and a standard uninstall entry (Settings → Apps). A portable `kikya-browser.exe` (single self-contained executable, no install) is also attached to each release. Requires Windows 10/11 with the WebView2 Runtime (preinstalled on Windows 11).
+Grab `KikyaBrowser-Setup.exe` from the [v0.3.1 release](https://github.com/nazarvalyo-dotcom/kikya-browser/releases/tag/v0.3.1) and run it — it installs per-user to `%LOCALAPPDATA%\Programs\KikyaBrowser`, adds Desktop/Start Menu shortcuts and a standard uninstall entry (Settings → Apps). A portable `kikya-browser.exe` (single self-contained executable, no install) is also attached to each release. Requires Windows 10/11 with the WebView2 Runtime (preinstalled on Windows 11).
 
 **Updates:** the browser checks GitHub releases on startup (and on demand from the ⋮ menu → "Check for updates"). When a newer version exists, the menu offers "Update to vX.Y.Z" — it downloads the setup exe, restarts into the installer, and preserves your profile (history, bookmarks, cookies) in `%LOCALAPPDATA%\chromium-rust`.
 

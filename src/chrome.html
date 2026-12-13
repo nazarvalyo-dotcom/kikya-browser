@@ -190,6 +190,18 @@
     box-shadow:inset 0 0 0 1px rgba(255,255,255,.10),inset 0 1px 0 rgba(255,255,255,.10)}
   #findInput:focus{background:rgba(255,255,255,.12);box-shadow:inset 0 0 0 2px var(--md-primary)}
 
+  /* v0.3.1 motion: findbar slide-in + press feedback (reduced-motion block below disables all) */
+  #findbar:not(.hidden){animation:findIn .24s var(--md-ease-out) both}
+  @keyframes findIn{from{opacity:0;transform:translateY(-12px)}to{opacity:1;transform:translateY(0)}}
+  .tab{transition:background .25s var(--md-ease),border-color .25s var(--md-ease),box-shadow .25s var(--md-ease),opacity .2s ease,transform .25s var(--md-ease),min-width .25s var(--md-ease),padding .25s var(--md-ease),flex-basis .3s var(--md-ease)}
+  .btn{transition:background .25s var(--md-ease),opacity .2s ease,transform .16s var(--md-ease),color .2s ease}
+  .btn:active{transform:scale(.88)}
+  .cap{transition:background .2s var(--md-ease),transform .15s var(--md-ease)}
+  .cap:active{transform:scale(.92)}
+  #star:active{transform:scale(.82)}
+  .tab .x{transition:opacity .12s,background .12s,transform .15s var(--md-ease)}
+  .tab .x:active{transform:scale(.78)}
+
   @media (prefers-reduced-motion: reduce){
     *{animation-duration:.01ms !important;animation-iteration-count:1 !important;transition-duration:.01ms !important}
   }

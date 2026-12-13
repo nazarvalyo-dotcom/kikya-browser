@@ -14,7 +14,7 @@ use std::time::Duration;
 
 const APP_EXE: &str = "kikya-browser.exe";
 const UNINSTALLER: &str = "uninstall.exe";
-const VERSION: &str = "0.3.0";
+const VERSION: &str = "0.3.1";
 const APP_NAME: &str = "Kikya Browser";
 const UNINSTALL_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\KikyaBrowser";
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
