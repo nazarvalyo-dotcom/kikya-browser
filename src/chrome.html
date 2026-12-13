@@ -1,0 +1,312 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>chromium-rust chrome</title>
+<style>
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;overflow:hidden}
+  :root{color-scheme:dark}
+  body{
+    font-family:"Segoe UI",system-ui,Arial,sans-serif;color:#e8eaed;user-select:none;
+    background:#202124;display:flex;flex-direction:column;
+  }
+  ::selection{background:#8ab4f8;color:#202124}
+
+  /* --- стрічка вкладок: каркас вікна Chromium (#202124) --- */
+  #tabs{display:flex;align-items:flex-end;height:42px;padding:6px 0 5px 10px;gap:4px;overflow:hidden;
+    background:#202124;flex:0 0 auto}
+  .tab{position:relative;display:flex;align-items:center;gap:8px;max-width:230px;min-width:104px;height:32px;
+    padding:0 10px 0 12px;border-radius:16px;color:#c2c6cc;font-size:12px;cursor:pointer;
+    flex:0 1 230px;overflow:hidden;background:transparent;
+    transition:background .15s ease,opacity .15s ease}
+  .tab:hover{background:rgba(255,255,255,.08)}
+  .tab.active{background:#35363a;color:#e8eaed}
+  .tab.enter{animation:tabIn .16s ease both}
+  .tab.closing{opacity:0 !important;transform:scale(.92)}
+  .tab.off{opacity:.5}
+  @keyframes tabIn{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:translateY(0)}}
+  .favimg{width:16px;height:16px;flex:0 0 auto;border-radius:3px}
+  .tab .fav{width:16px;height:16px;flex:0 0 auto;border-radius:50%;display:flex;align-items:center;justify-content:center;
+    font-size:9.5px;font-weight:600;color:#c4c7c5;background:#3c4043}
+  .tab .t{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .tab .x{flex:0 0 auto;width:18px;height:18px;border:none;background:transparent;color:inherit;border-radius:50%;
+    cursor:pointer;padding:0;display:flex;align-items:center;justify-content:center;opacity:0;
+    transition:opacity .12s,background .12s}
+  .tab:hover .x,.tab.active .x{opacity:1}
+  .tab .x:hover{background:rgba(255,255,255,.16)}
+  .tab .x svg{width:12px;height:12px;fill:currentColor}
+  .spin{flex:0 0 auto;width:14px;height:14px;border-radius:50%;margin-left:1px;margin-right:1px;
+    border:2px solid rgba(138,180,248,.25);border-top-color:#8ab4f8;animation:rot .7s linear infinite}
+  @keyframes rot{to{transform:rotate(360deg)}}
+
+  #newtab{width:28px;height:28px;flex:0 0 auto;border:none;border-radius:50%;background:transparent;color:#e8eaed;
+    cursor:pointer;margin:0 4px 2px 2px;display:flex;align-items:center;justify-content:center;
+    transition:background .15s}
+  #newtab:hover{background:rgba(255,255,255,.10)}
+  #newtab svg{width:18px;height:18px;fill:currentColor}
+
+  #dragspace{flex:1;height:100%;min-width:32px}
+  /* кнопки керування вікном, як у Chromium/Windows */
+  #caption{display:flex;align-items:flex-start;flex:0 0 auto;margin-right:2px}
+  .cap{width:46px;height:30px;border:none;background:transparent;color:#e8eaed;cursor:pointer;
+    display:flex;align-items:center;justify-content:center;padding:0;border-radius:0}
+  .cap:hover{background:rgba(255,255,255,.10)}
+  .cap.close:hover{background:#e81123;color:#fff}
+  .cap svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.2}
+  #capRestore{display:none}
+
+  /* --- панель інструментів Chromium (#35363a) --- */
+  #toolbar{display:flex;align-items:center;gap:2px;height:50px;padding:0 12px 0 8px;flex:0 0 auto;
+    background:#35363a;border-radius:0 0 0 0}
+  .btn{width:34px;height:34px;flex:0 0 auto;border:none;border-radius:50%;background:transparent;color:#bdc1c6;
+    cursor:pointer;display:flex;align-items:center;justify-content:center;padding:0;
+    transition:background .13s ease,opacity .13s ease,transform .13s ease}
+  .btn:hover:not(:disabled){background:rgba(255,255,255,.09)}
+  .btn:active:not(:disabled){transform:scale(.92)}
+  .btn:disabled{color:#5f6368;cursor:default}
+  .btn svg{width:20px;height:20px}
+  .btn svg.f{fill:currentColor}
+  .btn svg.s{fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+  #reload svg#icoStop{display:none}
+  #reload.loading svg#icoReload{display:none}
+  #reload.loading svg#icoStop{display:block}
+
+  /* --- omnibox --- */
+  #addrWrap{flex:1;display:flex;align-items:center;height:36px;border-radius:18px;background:#202124;
+    padding:0 4px 0 13px;margin:0 8px;min-width:80px;
+    transition:background .15s ease,box-shadow .15s ease}
+  #addrWrap:hover{background:#27282c}
+  #addrWrap:focus-within{background:#202124;box-shadow:0 1px 6px rgba(0,0,0,.55),inset 0 0 0 1px rgba(255,255,255,.06)}
+  .lock{display:flex;color:#9aa0a6;margin-right:9px;flex:0 0 auto}
+  .lock svg{width:14px;height:14px;fill:currentColor}
+  #addr{flex:1;height:100%;border:none;background:transparent;outline:none;color:#e8eaed;font-size:13.5px;min-width:40px;caret-color:#8ab4f8}
+  #addr::placeholder{color:#9aa0a6}
+  #star{width:30px;height:30px;flex:0 0 auto;border:none;border-radius:50%;background:transparent;color:#9aa0a6;
+    cursor:pointer;display:flex;align-items:center;justify-content:center;padding:0;transition:background .13s}
+  #star:hover{background:rgba(255,255,255,.09)}
+  #star svg{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:2;stroke-linejoin:round}
+  #star.on{color:#8ab4f8}
+  #star.on svg{fill:#8ab4f8;stroke:#8ab4f8}
+  #star.pop{animation:pop .3s ease}
+  @keyframes pop{0%{transform:scale(.7)}60%{transform:scale(1.25)}100%{transform:scale(1)}}
+
+  /* --- панель закладок/історії/завантажень (меню Chrome dark) --- */
+  #panel{flex:1;margin:8px 12px 12px;background:#2d2e30;border:1px solid rgba(255,255,255,.09);
+    border-radius:12px;box-shadow:0 8px 28px rgba(0,0,0,.55);overflow-y:auto;padding:10px 8px;
+    position:relative;z-index:1;color:#e8eaed;scrollbar-color:#5f6368 #2d2e30;scrollbar-width:thin}
+  #panel.hidden{display:none}
+  #panel.open{animation:panelIn .18s ease both}
+  @keyframes panelIn{from{opacity:0;transform:translateY(-6px)}to{opacity:1;transform:translateY(0)}}
+  #panel::-webkit-scrollbar{width:10px}
+  #panel::-webkit-scrollbar-track{background:#2d2e30}
+  #panel::-webkit-scrollbar-thumb{background:#5f6368;border-radius:6px;border:2px solid transparent;background-clip:padding-box}
+  #panelTitle{font-size:11px;color:#9aa0a6;margin:2px 8px 8px;text-transform:uppercase;letter-spacing:.9px;font-weight:600}
+  .item{display:flex;gap:10px;padding:7px 10px;border-radius:8px;cursor:pointer;font-size:13px;color:#e8eaed;
+    transition:background .12s}
+  .item:hover{background:rgba(255,255,255,.08)}
+  .item.enter{animation:fadeUp .22s ease both}
+  @keyframes fadeUp{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:translateY(0)}}
+  .item .ti{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .item .ur{color:#9aa0a6;max-width:45%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:12.5px}
+  .empty{color:#9aa0a6;font-size:13px;padding:8px}
+
+  @media (prefers-reduced-motion: reduce){
+    *{animation-duration:.01ms !important;animation-iteration-count:1 !important;transition-duration:.01ms !important}
+  }
+</style></head>
+<body>
+  <div id="tabs">
+    <div id="dragspace"></div>
+    <div id="caption">
+      <button class="cap" id="capMin" title="Згорнути"><svg viewBox="0 0 16 16"><line x1="3" y1="8" x2="13" y2="8"/></svg></button>
+      <button class="cap" id="capMax" title="Розгорнути"><svg id="capMaxIco" viewBox="0 0 16 16"><rect x="3.5" y="3.5" width="9" height="9"/></svg><svg id="capRestore" viewBox="0 0 16 16"><path d="M5 5h7v7H5z M10 5V3H3v7h2"/></svg></button>
+      <button class="cap close" id="capClose" title="Закрити"><svg viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
+    </div>
+  </div>
+  <div id="toolbar">
+    <button class="btn" id="back" title="Назад (Alt+←)"><svg class="f" viewBox="0 0 24 24"><path d="M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z"/></svg></button>
+    <button class="btn" id="fwd" title="Уперед (Alt+→)"><svg class="f" viewBox="0 0 24 24"><path d="M12 4l-1.41 1.41L16.17 11H4v2h12.17l-5.58 5.59L12 20l8-8z"/></svg></button>
+    <button class="btn" id="reload" title="Оновити (Ctrl+R)"><svg class="f" id="icoReload" viewBox="0 0 24 24"><path d="M17.65 6.35C16.2 4.9 14.21 4 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08c-.82 2.33-3.04 4-5.65 4-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/></svg><svg class="f" id="icoStop" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg></button>
+    <button class="btn" id="home" title="Головна (google.com)"><svg class="f" viewBox="0 0 24 24"><path d="M10 20v-6h4v6h5v-8h3L12 3 2 12h3v8z"/></svg></button>
+    <div id="addrWrap">
+      <span class="lock" id="lockHttps" title="Безпечне з'єднання"><svg viewBox="0 0 24 24"><path d="M18 8h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2zm-6 9c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2zm3.1-9H8.9V6c0-1.71 1.39-3.1 3.1-3.1 1.71 0 3.1 1.39 3.1 3.1v2z"/></svg></span>
+      <span class="lock" id="lockHttp" style="display:none" title="Незахищене з'єднання"><svg viewBox="0 0 24 24"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-6h2v6zm0-8h-2V7h2v2z"/></svg></span>
+      <input id="addr" spellcheck="false" placeholder="Пошук або URL…">
+      <button id="star" title="Додати в закладки (Ctrl+D)"><svg viewBox="0 0 24 24"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26"/></svg></button>
+    </div>
+    <button class="btn" id="bm" title="Закладки"><svg class="s" viewBox="0 0 24 24"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg></button>
+    <button class="btn" id="hist" title="Історія"><svg class="s" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg></button>
+    <button class="btn" id="dl" title="Завантаження"><svg class="s" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg></button>
+  </div>
+  <div id="panel" class="hidden"><div id="panelTitle"></div><div id="panelList"></div></div>
+<script>
+  var state = {tabs:[], activeId:null, address:"", canBack:false, canForward:false, loading:false,
+               bookmarked:false, bookmarks:[], history:[], downloads:[], maximized:false};
+  var panelKind = null, panelFresh = false, starWasOn = false, prevActiveId = null;
+  var knownTabs = {}, closingTabs = {};
+  var SVG_X = '<svg viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>';
+  var SVG_PLUS = '<svg viewBox="0 0 24 24"><path d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z"/></svg>';
+  function send(o){ if(window.ipc){ window.ipc.postMessage(JSON.stringify(o)); } }
+  function el(tag, cls, text){ var e=document.createElement(tag); if(cls)e.className=cls;
+    if(text!==undefined)e.textContent=text; return e; }
+  function hostOf(u){ try{ return new URL(u).hostname; }catch(e){ return ''; } }
+  function cycleTab(dir){
+    var n=state.tabs.length; if(!n) return;
+    var i=0; state.tabs.forEach(function(t,k){ if(t.id===state.activeId) i=k; });
+    var nx=state.tabs[(i+dir+n)%n]; if(nx) send({type:'activate_tab', id:nx.id});
+  }
+
+  function renderTabs(){
+    var bar=document.getElementById('tabs');
+    var drag=document.getElementById('dragspace'), cap=document.getElementById('caption');
+    bar.innerHTML='';
+    state.tabs.forEach(function(tb){
+      var isNew = !knownTabs[tb.id]; knownTabs[tb.id]=1;
+      var cls='tab'+(tb.id===state.activeId?' active':'') ;
+      if(isNew) cls+=' enter';
+      if(closingTabs[tb.id]) cls+=' closing';
+      if(tb.frozen && tb.id!==state.activeId) cls+=' off';
+      var t=el('div',cls);
+      t.title = tb.frozen&&tb.id!==state.activeId ? (tb.url||'') + '\n(вкладка заморожена — клацніть, щоб відновити)' : (tb.url||'');
+      if(tb.loading){ t.appendChild(el('span','spin')); }
+      else{
+        var label=(tb.title||tb.url||'?').trim();
+        var letter=label ? label.charAt(0).toUpperCase() : '?';
+        var host=hostOf(tb.url||'');
+        if(host){
+          var img=document.createElement('img'); img.className='favimg'; img.alt='';
+          img.src='https://www.google.com/s2/favicons?domain='+encodeURIComponent(host)+'&sz=32';
+          img.onerror=function(){ var s=el('span','fav', letter); if(img.parentNode) img.parentNode.replaceChild(s, img); };
+          t.appendChild(img);
+        } else {
+          t.appendChild(el('span','fav', letter));
+        }
+      }
+      t.appendChild(el('span','t', tb.title||tb.url||'Вкладка'));
+      var x=el('button','x'); x.innerHTML=SVG_X; x.title='Закрити вкладку';
+      x.onclick=function(ev){ ev.stopPropagation();
+        if(closingTabs[tb.id]) return; closingTabs[tb.id]=1; t.classList.add('closing');
+        setTimeout(function(){ send({type:'close_tab', id:tb.id}); }, 120); };
+      t.appendChild(x);
+      t.onclick=function(){ send({type:'activate_tab', id:tb.id}); };
+      t.onauxclick=function(ev){ if(ev.button===1) send({type:'close_tab', id:tb.id}); };
+      bar.appendChild(t);
+    });
+    var n=el('button',null); n.id='newtab'; n.innerHTML=SVG_PLUS; n.title='Нова вкладка (Ctrl+T)';
+    n.onclick=function(){ send({type:'new_tab'}); };
+    bar.appendChild(n);
+    bar.appendChild(drag);
+    bar.appendChild(cap);
+  }
+
+  function renderPanel(){
+    var panel=document.getElementById('panel'), list=document.getElementById('panelList'),
+        title=document.getElementById('panelTitle');
+    list.innerHTML='';
+    if(!panelKind){ panel.classList.add('hidden'); panel.classList.remove('open'); panelFresh=false; return; }
+    panel.classList.remove('hidden');
+    if(panelFresh && !panel.classList.contains('open')) panel.classList.add('open');
+    var items=[], titles={bookmarks:'Закладки', history:'Історія', downloads:'Завантаження'};
+    title.textContent=titles[panelKind]||'';
+    if(panelKind==='bookmarks') items=state.bookmarks;
+    if(panelKind==='history') items=state.history;
+    if(panelKind==='downloads') items=state.downloads;
+    if(!items.length){ list.appendChild(el('div','empty','Поки порожньо')); panelFresh=false; return; }
+    items.forEach(function(it, idx){
+      var row=el('div', panelFresh ? 'item enter' : 'item');
+      if(panelFresh) row.style.animationDelay=(idx*30)+'ms';
+      if(panelKind==='downloads'){
+        row.appendChild(el('span','ti', (it.path||it.url||'') + ' — ' + (it.status||'')));
+        row.title=it.url||'';
+        row.onclick=function(){ if(it.path) send({type:'open_file', path:it.path}); };
+      } else {
+        row.appendChild(el('span','ti', it.title||it.url));
+        row.appendChild(el('span','ur', it.url));
+        row.title=it.url||'';
+        row.onclick=function(){ closePanel(); send({type:'open_url', url:it.url}); };
+      }
+      list.appendChild(row);
+    });
+    panelFresh=false;
+  }
+  function closePanel(){ if(panelKind){ panelKind=null; renderPanel(); send({type:'panel', open:false}); } }
+  function togglePanel(kind){
+    if(panelKind===kind){ closePanel(); return; }
+    panelKind=kind; panelFresh=true; renderPanel(); send({type:'panel', open:true});
+  }
+
+  window.__rustSetState=function(s){
+    var freshActive = s.activeId!=null && !knownTabs[s.activeId] && s.activeId!==prevActiveId;
+    prevActiveId = s.activeId;
+    state=s;
+    renderTabs();
+    var addr=document.getElementById('addr');
+    if(document.activeElement!==addr) addr.value=s.address||'';
+    if(freshActive){ addr.focus(); addr.select(); }
+    var a=s.address||'', secure=a.indexOf('https://')===0;
+    document.getElementById('lockHttps').style.display = secure ? '' : 'none';
+    document.getElementById('lockHttp').style.display = secure ? 'none' : '';
+    document.getElementById('back').disabled=!s.canBack;
+    document.getElementById('fwd').disabled=!s.canForward;
+    var rb=document.getElementById('reload');
+    rb.classList.toggle('loading', !!s.loading);
+    rb.title = s.loading ? 'Зупинити завантаження' : 'Оновити (Ctrl+R)';
+    var star=document.getElementById('star');
+    star.classList.toggle('on', !!s.bookmarked);
+    if(s.bookmarked && !starWasOn){ star.classList.remove('pop'); void star.offsetWidth; star.classList.add('pop'); }
+    starWasOn=!!s.bookmarked;
+    document.getElementById('capMaxIco').style.display = s.maximized ? 'none' : '';
+    document.getElementById('capRestore').style.display = s.maximized ? '' : 'none';
+    document.getElementById('capMax').title = s.maximized ? 'Відновити' : 'Розгорнути';
+    if(panelKind) renderPanel();
+  };
+
+  document.getElementById('back').onclick=function(){ send({type:'back'}); };
+  document.getElementById('fwd').onclick=function(){ send({type:'forward'}); };
+  document.getElementById('reload').onclick=function(){
+    if(state.loading) send({type:'stop'}); else send({type:'reload'});
+  };
+  document.getElementById('home').onclick=function(){ send({type:'home'}); };
+  document.getElementById('star').onclick=function(){ send({type:'toggle_bookmark'}); };
+  document.getElementById('bm').onclick=function(){ togglePanel('bookmarks'); };
+  document.getElementById('hist').onclick=function(){ togglePanel('history'); };
+  document.getElementById('dl').onclick=function(){ togglePanel('downloads'); };
+  document.getElementById('capMin').onclick=function(){ send({type:'minimize'}); };
+  document.getElementById('capMax').onclick=function(){ send({type:'toggle_maximize'}); };
+  document.getElementById('capClose').onclick=function(){ send({type:'close_window'}); };
+
+  var tabsBar=document.getElementById('tabs');
+  tabsBar.addEventListener('mousedown', function(e){
+    if(e.target===tabsBar || e.target.id==='dragspace'){
+      if(e.button===0) send({type:'drag_window'});
+    }
+  });
+  tabsBar.addEventListener('dblclick', function(e){
+    if(e.target===tabsBar || e.target.id==='dragspace') send({type:'toggle_maximize'});
+  });
+
+  var addr=document.getElementById('addr');
+  addr.addEventListener('focus', function(){ addr.select(); });
+  addr.addEventListener('keydown', function(e){
+    if(e.key==='Enter'){ send({type:'navigate', url:addr.value}); addr.blur(); }
+    if(e.key==='Escape'){ addr.value=state.address||''; addr.blur(); }
+  });
+  document.addEventListener('keydown', function(e){
+    var ctrl=e.ctrlKey||e.metaKey;
+    if(ctrl && (e.key==='l'||e.key==='L')){ e.preventDefault(); addr.focus(); addr.select(); }
+    else if(ctrl && (e.key==='t'||e.key==='T')){ e.preventDefault(); send({type:'new_tab'}); }
+    else if(ctrl && (e.key==='r'||e.key==='R')){ e.preventDefault(); send({type:'reload'}); }
+    else if(ctrl && (e.key==='w'||e.key==='W')){ e.preventDefault();
+      var act=state.tabs.find(function(t){return t.id===state.activeId;});
+      if(act) send({type:'close_tab', id:act.id}); }
+    else if(ctrl && (e.key==='h'||e.key==='H')){ e.preventDefault(); send({type:'home'}); }
+    else if(ctrl && (e.key==='d'||e.key==='D')){ e.preventDefault(); send({type:'toggle_bookmark'}); }
+    else if(ctrl && e.key==='Tab'){ e.preventDefault(); cycleTab(e.shiftKey?-1:1); }
+    else if(ctrl && e.key>='1' && e.key<='9'){ e.preventDefault();
+      var num=parseInt(e.key,10);
+      var idx=(num===9) ? state.tabs.length-1 : num-1;
+      var tgt=state.tabs[idx]; if(tgt) send({type:'activate_tab', id:tgt.id}); }
+    else if(e.altKey && e.key==='ArrowLeft'){ send({type:'back'}); }
+    else if(e.altKey && e.key==='ArrowRight'){ send({type:'forward'}); }
+  });
+  window.addEventListener('load', function(){ send({type:'ready'}); });
+</script>
+</body></html>
