@@ -1,32 +1,32 @@
-//! chromium-rust — справжній десктопний браузер, написаний на Rust.
+//! chromium-rust — a real desktop browser written in Rust.
 //!
-//! Архітектура (як у Chromium, тільки компоненти інші):
-//!   //chrome/browser  -> цей Rust-процес: вікно, вкладки, адресний рядок,
-//!                        закладки, історія, завантаження (winit + wry)
-//!   //content/render  -> production-рушій WebView2 (Blink + V8), вбудований
-//!                        через wry. Тобто JavaScript, сучасні HTML/CSS,
-//!                        GPU-прискорення і мережа — справжні, від Chromium.
-//!   Серфінг (куки, storage, кеш) — спільний персистентний WebContext із
-//!   каталогом профілю на диску, тому сесії переживають перезапуск.
+//! Architecture (Chromium-like, different components):
+//!   //chrome/browser  -> this Rust process: window, tabs, address bar,
+//!                        bookmarks, history, downloads (winit + wry)
+//!   //content/render  -> production WebView2 engine (Blink + V8), embedded
+//!                        via wry. That is, JavaScript, modern HTML/CSS,
+//!                        GPU acceleration and networking — real, from Chromium.
+//!   Browsing (cookies, storage, cache) — a shared persistent WebContext with
+//!   a profile directory on disk, so sessions survive restarts.
 //!
-//! Вкладки (як у Chromium):
-//!   1. Перемикання вкладок НЕ вивантажує сторінку: неактивна вкладка
-//!      заморожується (`set_visible(false)` — WebView2 ставить документ у
-//!      `visibilityState=hidden`, тож Blink тротлить таймери/rAF/медіа),
-//!      а при поверненні розморожується на місці: скрол, форми, JS-стан
-//!      і навігаційна історія зберігаються. WebView знищується ЛИШЕ при
-//!      закритті вкладки.
-//!   2. Після перезапуску вкладки відновлюються з session.json як ліниві
-//!      (`engine = None`): вантажться лише активна, решта — на першу активацію.
-//!   3. WebView2 запускається з урізаними аргументами (BROWSER_ARGS):
-//!      малі кеші, без розширень/синхронізації/оновлень компонентів, Heap V8 cap.
-//!   4. Стартова/нова вкладка — google.com (HOME_URL).
+//! Tabs (as in Chromium):
+//!   1. Switching tabs does NOT unload the page: an inactive tab
+//!      is frozen (`set_visible(false)` — WebView2 puts the document into
+//!      `visibilityState=hidden`, so Blink throttles timers/rAF/media),
+//!      and thaws in place on return: scroll, forms, JS state
+//!      and navigation history are preserved. The WebView is destroyed ONLY on
+//!      tab close.
+//!   2. After restart tabs are restored from session.json as lazy
+//!      (`engine = None`): only the active one loads, the rest on first activation.
+//!   3. WebView2 runs with trimmed arguments (BROWSER_ARGS):
+//!      small caches, no extensions/sync/component updates, V8 heap cap.
+//!   4. Startup/new tab — google.com (HOME_URL).
 //!
-//! Чому не Servo: Servo — реальний Rust-рушій (Stylo/WebRender/SpiderMonkey),
-//! але він збирається лише через mach як цілий браузер (ports/servoshell),
-//! готового embeddable Cargo-API немає, а збірка на Windows вимагає важкого
-//! тулчейну. Тому рушій тут абстраговано за трейтом `BrowserEngine`:
-//! WebView2-реалізація робоча зараз, Servo можна підключити туди ж пізніше.
+//! Why not Servo: Servo is a real Rust engine (Stylo/WebRender/SpiderMonkey),
+//! but it builds only via mach as a whole browser (ports/servoshell),
+//! there is no ready embeddable Cargo API, and building on Windows needs a heavy
+//! toolchain. So the engine is abstracted behind the `BrowserEngine` trait:
+//! WebView2 implementation works now; Servo can be plugged in there later.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -50,22 +50,36 @@ use wry::{
     NewWindowResponse, PageLoadEvent, Rect, WebContext, WebView, WebViewBuilder,
 };
 
-const CHROME_H: u32 = 92;
-const CHROME_H_POPUP: u32 = 470;
+const CHROME_H: u32 = 96;
+const CHROME_H_POPUP: u32 = 480;
+const CHROME_H_FIND: u32 = 144;
 const DEFAULT_W: u32 = 1300;
 const DEFAULT_H: u32 = 850;
-/// Головна сторінка: стартова вкладка і нові вкладки.
+/// Home page: "Home" button (Ctrl+H / Home).
 const HOME_URL: &str = "https://www.google.com/";
-/// Аргументи WebView2 для мінімального споживання ресурсів.
-/// Однакові для chrome-UI і всіх вкладок (спільний WebContext вимагає цього).
-/// Перший блок --disable-features містить і стандартні wry-аргументи.
+/// Marker for the internal new tab page (NTP).
+/// Tab.url stores this marker; on mount it is replaced with
+/// a `data:text/html` URL containing the NTP HTML.
+const NTP_URL: &str = "kikya://newtab";
+/// Page zoom steps (as in Chrome).
+const ZOOM_STEPS: [f32; 17] = [
+    0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0, 5.0,
+];
+/// WebView2 arguments for minimal resource usage.
+/// Same for chrome UI and all tabs (shared WebContext requires it).
+/// First --disable-features block also contains standard wry arguments.
 const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,Translate,MediaRouter,OptimizationHints \
 --disable-domain-reliability --disable-background-networking --disable-component-update \
+--disable-breakpad --disable-field-trial-config \
 --disable-sync --disable-default-apps --no-first-run --disable-extensions \
 --disk-cache-size=8388608 --media-cache-size=8388608 \
 --js-flags=--max-old-space-size=512";
+/// Regular Chrome User-Agent: Google blocks embedded WebViews
+/// («This browser or app may not be secure»). With a standard UA,
+/// Sign in with Google works like in real Chrome.
+const CHROME_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
-/// Додає "рам-еко" аргументи WebView2 (Windows); на інших платформах — no-op.
+/// Adds RAM-saving WebView2 arguments (Windows); no-op on other platforms.
 fn with_ram_tuned_args(builder: WebViewBuilder) -> WebViewBuilder {
     #[cfg(windows)]
     {
@@ -77,9 +91,9 @@ fn with_ram_tuned_args(builder: WebViewBuilder) -> WebViewBuilder {
     }
 }
 
-/// Скрипт для контентних вкладок: перехоплює браузерні хоткеї у capture-фазі
-/// та форвардить їх хосту через IPC. Працює разом із
-/// `with_browser_accelerator_keys(false)` — інакше WebView2 ковтає Ctrl+T/W тощо.
+/// Script for content tabs: intercepts browser hotkeys in capture phase
+/// and forwards them to the host via IPC. Works together with
+/// `with_browser_accelerator_keys(false)` — otherwise WebView2 swallows Ctrl+T/W etc.
 const SHORTCUT_SCRIPT: &str = r##"(() => {
   const send = (action, extra) => {
     try {
@@ -93,7 +107,12 @@ const SHORTCUT_SCRIPT: &str = r##"(() => {
       const k = (e.key || '').toLowerCase();
       const m = /^Digit([1-9])$/.exec(e.code || '');
       if (k === 'l') action = 'focus_addr';
+      else if (k === 't' && e.shiftKey) action = 'reopen_closed';
       else if (k === 't') action = 'new_tab';
+      else if (k === 'f') action = 'find';
+      else if (k === '=' || k === '+') action = 'zoom_in';
+      else if (k === '-') action = 'zoom_out';
+      else if (k === '0') action = 'zoom_reset';
       else if (k === 'r') action = 'reload';
       else if (k === 'w') action = 'close_active';
       else if (k === 'd') action = 'toggle_bookmark';
@@ -111,12 +130,35 @@ const SHORTCUT_SCRIPT: &str = r##"(() => {
       send(action, extra);
     }
   }, true);
+  // Find in page: window.find + approximate match counter.
+  window.__kikyaFind = function(q, dir) {
+    if (!q) {
+      try { window.getSelection().removeAllRanges(); } catch (e) {}
+      try { window.ipc.postMessage(JSON.stringify({type:'find_result', count:0})); } catch (e) {}
+      return false;
+    }
+    var ok = window.find(q, dir < 0, false, true, false, false, false);
+    var count = 0;
+    try {
+      var t = document.body ? document.body.innerText : '';
+      if (t && q) count = t.split(q).length - 1;
+    } catch (e) {}
+    try { window.ipc.postMessage(JSON.stringify({type:'find_result', count: count})); } catch (e) {}
+    return ok;
+  };
+  // Ctrl + mouse wheel — page zoom (as in Chrome).
+  document.addEventListener('wheel', (e) => {
+    if (e.ctrlKey || e.metaKey) {
+      e.preventDefault();
+      send(e.deltaY < 0 ? 'zoom_in' : 'zoom_out');
+    }
+  }, { passive: false, capture: true });
 })();"##;
 
-// ===================== BrowserEngine (шар абстракції рушія) =====================
+// ===================== BrowserEngine (engine abstraction layer) =====================
 
-/// Мінімальний API, який оболонка вимагає від рушія сторінки.
-/// Зараз реалізовано поверх wry/WebView2; сюди ж лягає майбутній Servo-бекенд.
+/// Minimal API the shell requires from the page engine.
+/// Currently implemented on wry/WebView2; a future Servo backend fits here.
 trait BrowserEngine {
     fn load(&self, url: &str);
     fn reload(&self);
@@ -128,6 +170,7 @@ trait BrowserEngine {
     fn set_bounds(&self, rect: Rect);
     fn set_visible(&self, visible: bool);
     fn focus(&self);
+    fn set_zoom(&self, scale: f32);
 }
 
 struct WryEngine(WebView);
@@ -163,34 +206,42 @@ impl BrowserEngine for WryEngine {
     fn focus(&self) {
         let _ = self.0.focus();
     }
+    fn set_zoom(&self, scale: f32) {
+        let _ = self.0.zoom(scale as f64);
+    }
 }
 
-// ===================== Події між WebView і головним циклом =====================
+// ===================== Events between WebView and main loop =====================
 
 #[derive(Debug)]
 enum AppEvent {
-    /// Повідомлення від chrome-UI (адресний рядок, кнопки, панелі).
+    /// Message from chrome UI (address bar, buttons, panels).
     Ipc(String),
-    /// Контентна вкладка почала навігацію на URL.
+    /// Message from page JS of a specific tab (shortcuts, NTP).
+    PageIpc(u64, String),
+    /// Content tab started navigating to a URL.
     Navigated(u64, String),
-    /// Змінилася назва документа у вкладці.
+    /// Document title changed in a tab.
     TitleChanged(u64, String),
-    /// Сторінка почала/закінчила завантаження (Started=true).
+    /// Page started/finished loading (Started=true).
     PageLoad(u64, bool),
-    /// Запит на завершення застосунку (закриття останньої вкладки або вікна).
+    /// Request to quit the app (last tab or window closed).
     Exit,
-    /// Сторінка викликала window.open(...) — відкриваємо нову вкладку.
+    /// Page called window.open(...) — open a new tab.
     NewWindow(String),
     DownloadStarted(String, String),
     DownloadCompleted(String, Option<String>, bool),
 }
 
-// ===================== Модель даних =====================
+// ===================== Data model =====================
 
 #[derive(Clone, Serialize, Deserialize, Debug)]
 struct Entry {
     url: String,
     title: String,
+    /// Tab zoom (session/closed tabs only); 0 = unset.
+    #[serde(default)]
+    zoom: f32,
 }
 
 #[derive(Clone, Serialize, Deserialize, Debug)]
@@ -200,27 +251,28 @@ struct DownloadItem {
     status: String, // "downloading" | "completed" | "failed"
 }
 
-/// Сесія для відновлення після перезапуску: URL/title відкритих вкладок
-/// та індекс активної. Зберігається у profile/session.json.
+/// Session for restore after restart: URL/title of open tabs
+/// and active index. Stored in profile/session.json.
 #[derive(Clone, Serialize, Deserialize, Debug)]
 struct Session {
     tabs: Vec<Entry>,
     active: usize,
 }
 
-/// Вкладка. `engine = Some(..)` — живий (заморожений, якщо неактивний) WebView:
-/// сторінка не перезавантажується при перемиканні. `engine = None` — лише
-/// відновлена з сесії вкладка, яку ще не відкривали в цьому запуску
-/// (ліниве завантаження при першій активації).
+/// Tab. `engine = Some(..)` — live (frozen when inactive) WebView:
+/// page is not reloaded on switch. `engine = None` — only
+/// a session-restored tab not opened yet in this run
+/// (lazy-loaded on first activation).
 struct Tab {
     id: u64,
     title: String,
     url: String,
     engine: Option<WryEngine>,
     loading: bool,
+    zoom: f32,
 }
 
-// ===================== Утиліти =====================
+// ===================== Utilities =====================
 
 fn profile_dir() -> PathBuf {
     if let Ok(p) = std::env::var("CHROMIUM_RUST_PROFILE") {
@@ -273,8 +325,91 @@ fn percent_encode(s: &str) -> String {
     out
 }
 
-/// Адресний рядок як у Chrome: схоже на хост — відкриваємо, інакше шукаємо.
-/// Порожній ввід — головна сторінка (google.com).
+/// Strict percent-encode for `data:` URLs (space as %20, not '+').
+fn percent_encode_data(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char)
+            }
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+fn html_escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+/// Internal new tab page (NTP): search + quick access + history.
+/// Rendered as a `data:` URL; navigation via PageIpc `ntp_navigate`.
+fn ntp_html(bookmarks: &[Entry], history: &[Entry]) -> String {
+    let tile = |url: &str, title: &str| -> String {
+        let host = host_of(url);
+        let letter: String = title
+            .chars()
+            .find(|c| c.is_alphanumeric())
+            .map(|c| c.to_uppercase().collect())
+            .unwrap_or_else(|| "?".into());
+        let fav = if url.starts_with("http") {
+            format!(
+                "<img src=\"https://www.google.com/s2/favicons?domain={}&sz=64\" alt=\"\" onerror=\"this.outerHTML='<span class=\\\"favletter\\\">{} </span>'\">",
+                percent_encode(&host),
+                html_escape(&letter)
+            )
+        } else {
+            format!("<span class=\"favletter\">{}</span>", html_escape(&letter))
+        };
+        format!(
+            "<div class=\"tile\" data-url=\"{}\">{}<span class=\"tt\">{}</span></div>",
+            html_escape(url),
+            fav,
+            html_escape(title)
+        )
+    };
+    let mut tiles = String::new();
+    for b in bookmarks.iter().take(12) {
+        tiles.push_str(&tile(&b.url, &b.title));
+    }
+    if tiles.is_empty() {
+        for h in history.iter().take(12) {
+            tiles.push_str(&tile(&h.url, &h.title));
+        }
+    }
+    format!(
+        r##"<!doctype html><html lang="en"><head><meta charset="utf-8"><title>New Tab</title>
+<style>
+:root{{color-scheme:dark;--primary:#a8c7fa;--surface:#131314;--container:rgba(30,31,34,.82);--container-high:#282a2d;--on-surface:#e3e3e3;--ease:cubic-bezier(.2,0,0,1)}}
+*{{box-sizing:border-box}}body{{margin:0;font-family:Roboto,"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;color:var(--on-surface);min-height:100vh;display:flex;flex-direction:column;align-items:center;padding:9vh 24px 40px;background:radial-gradient(900px 520px at 18% -8%,rgba(0,74,119,.55),transparent 60%),radial-gradient(900px 560px at 88% 108%,rgba(84,55,102,.45),transparent 60%),var(--surface)}}
+.logo{{font-size:44px;font-weight:500;letter-spacing:-.5px;margin:0 0 28px;animation:fadeUp .45s var(--ease) both}}.logo b{{color:var(--primary);font-weight:500}}
+form{{width:min(640px,92vw);animation:fadeUp .45s .05s var(--ease) both}}input{{width:100%;height:56px;border-radius:28px;border:none;background:var(--container);backdrop-filter:blur(18px) saturate(1.4);-webkit-backdrop-filter:blur(18px) saturate(1.4);color:var(--on-surface);font-size:16px;padding:0 26px;outline:none;box-shadow:inset 0 0 0 1px rgba(255,255,255,.08),0 4px 16px rgba(0,0,0,.35);transition:box-shadow .25s var(--ease),background .25s var(--ease)}}
+input:focus{{background:var(--container-high);box-shadow:inset 0 0 0 2px var(--primary),0 6px 20px rgba(0,0,0,.45)}}
+.tiles{{display:flex;flex-wrap:wrap;gap:14px;justify-content:center;margin-top:44px;max-width:760px}}
+.tile{{width:112px;padding:18px 10px 14px;background:var(--container);backdrop-filter:blur(14px) saturate(1.3);-webkit-backdrop-filter:blur(14px) saturate(1.3);border-radius:16px;text-align:center;cursor:pointer;transition:transform .25s var(--ease),background .25s var(--ease);animation:fadeUp .4s var(--ease) both}}
+.tile:hover{{background:var(--container-high);transform:translateY(-3px)}}.tile:active{{transform:translateY(-1px) scale(.97)}}.tile img,.favletter{{width:40px;height:40px;border-radius:50%;background:#333537}}
+.tile img{{object-fit:contain;padding:8px}}.favletter{{display:inline-flex;align-items:center;justify-content:center;font-size:18px;color:var(--primary)}}
+.tt{{display:block;margin-top:10px;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}}
+@keyframes fadeUp{{from{{opacity:0;transform:translateY(8px)}}to{{opacity:1;transform:none}}}}
+@media (prefers-reduced-motion:reduce){{*{{animation:none!important;transition:none!important}}}}
+</style></head><body>
+<h1 class="logo">Kikya <b>Browser</b></h1>
+<form id="f"><input id="q" placeholder="Search or enter URL" autocomplete="off" autofocus></form>
+<div class="tiles">{tiles}</div>
+<script>
+function send(o){{ try{{ window.ipc.postMessage(JSON.stringify(o)); }}catch(e){{}} }}
+document.getElementById('f').addEventListener('submit', function(e){{ e.preventDefault(); send({{type:'ntp_navigate', url: document.getElementById('q').value}}); }});
+document.querySelectorAll('.tile').forEach(function(t){{ t.addEventListener('click', function(){{ send({{type:'ntp_navigate', url: t.dataset.url}}); }}); }});
+</script></body></html>"##
+    )
+}
+
+/// Address bar like Chrome: looks like a host — open it, otherwise search.
+/// Empty input — home page (google.com).
 fn normalize_url(input: &str) -> String {
     let s = input.trim();
     if s.is_empty() {
@@ -342,11 +477,11 @@ fn unique_download_path(dir: &Path, url: &str) -> PathBuf {
     candidate
 }
 
-// ===================== Chrome UI (src/chrome.html, дизайн 1:1 як Chromium) =====================
+// ===================== Chrome UI (src/chrome.html, 1:1 Chromium-like design) =====================
 
 const CHROME_HTML: &str = include_str!("chrome.html");
 
-// ===================== Застосунок =====================
+// ===================== Application =====================
 
 struct App {
     proxy: EventLoopProxy<AppEvent>,
@@ -367,12 +502,16 @@ struct App {
     maximized: bool,
     initial_tabs: Vec<Entry>,
     initial_active: usize,
+    closed_tabs: Vec<Entry>,
+    find_open: bool,
 }
 
 impl App {
     fn chrome_height(&self) -> u32 {
         if self.popup_open {
             CHROME_H_POPUP.min(self.size.1.saturating_sub(120).max(CHROME_H))
+        } else if self.find_open {
+            CHROME_H_FIND.min(self.size.1.saturating_sub(120).max(CHROME_H))
         } else {
             CHROME_H
         }
@@ -393,10 +532,10 @@ impl App {
         self.tabs.iter().find(|t| Some(t.id) == self.active_id)
     }
 
-    /// Розташування: chrome зверху, контент активної вкладки під ним.
-    /// Freeze/thaw: неактивні, але живі вкладки лише приховуються
-    /// (`set_visible(false)` — сторінка заморожується, стан зберігається),
-    /// активна — показується знову на тому самому місці.
+    /// Layout: chrome on top, active tab content below it.
+    /// Freeze/thaw: inactive but live tabs are only hidden
+    /// (`set_visible(false)` — page frozen, state preserved),
+    /// active one shown again in place.
     fn apply_layout(&self) {
         let (w, _) = self.size;
         if let Some(chrome) = &self.chrome {
@@ -427,14 +566,24 @@ impl App {
             })).collect::<Vec<_>>(),
             "activeId": self.active_id,
             "maximized": self.maximized,
-            "address": active.map(|t| t.url.clone()).unwrap_or_default(),
+            "address": active
+                .map(|t| {
+                    if t.url == NTP_URL || t.url.starts_with("data:") {
+                        String::new()
+                    } else {
+                        t.url.clone()
+                    }
+                })
+                .unwrap_or_default(),
             "loading": active.map(|t| t.loading).unwrap_or(false),
             "canBack": active.and_then(|t| t.engine.as_ref()).map(|e| e.can_back()).unwrap_or(false),
             "canForward": active.and_then(|t| t.engine.as_ref()).map(|e| e.can_forward()).unwrap_or(false),
             "bookmarked": bookmarked,
+            "zoom": active.map(|t| t.zoom).unwrap_or(1.0),
             "bookmarks": self.bookmarks,
             "history": self.history.iter().take(80).collect::<Vec<_>>(),
             "downloads": self.downloads.iter().rev().take(60).collect::<Vec<_>>(),
+            "findOpen": self.find_open,
         });
         if let Ok(js) = serde_json::to_string(&state) {
             let _ = chrome.evaluate_script(&format!("window.__rustSetState({js});"));
@@ -449,46 +598,57 @@ impl App {
         save_json(&self.profile.join("history.json"), &self.history);
     }
 
-    /// Зберегти сесію (вкладки + активна) для відновлення після перезапуску.
-    /// Порожній список вкладок = сесії немає (файл видаляється).
+    /// Save session (tabs + active) for restore after restart.
+    /// Empty tab list = no session (file deleted).
     fn save_session(&self) {
         let path = self.profile.join("session.json");
-        if self.tabs.is_empty() {
+        // NTP tabs are not saved: a new tab is created automatically after restart.
+        let saved: Vec<&Tab> = self
+            .tabs
+            .iter()
+            .filter(|t| t.url != NTP_URL && !t.url.starts_with("data:"))
+            .collect();
+        if saved.is_empty() {
             let _ = std::fs::remove_file(path);
             return;
         }
-        let active = self
-            .tabs
+        let active = saved
             .iter()
             .position(|t| Some(t.id) == self.active_id)
             .unwrap_or(0);
         let session = Session {
-            tabs: self
-                .tabs
+            tabs: saved
                 .iter()
-                .map(|t| Entry { url: t.url.clone(), title: t.title.clone() })
+                .map(|t| Entry { url: t.url.clone(), title: t.title.clone(), zoom: t.zoom })
                 .collect(),
             active,
         };
         save_json(&path, &session);
     }
 
-    /// Змонтувати WebView для вкладки (якщо ще не змонтована):
-    /// завантажує збережений URL вкладки. Живі вкладки не чіпає —
-    /// вони заморожуються/розморожуються через видимість.
+    /// Mount WebView for a tab (if not mounted yet):
+    /// loads the tab's saved URL. Live tabs untouched —
+    /// they freeze/thaw via visibility.
     fn mount_tab(&mut self, id: u64) {
         let (url, chrome_h, width, content_h) = {
             let Some(tab) = self.tabs.iter().find(|t| t.id == id) else { return };
             if tab.engine.is_some() {
                 return;
             }
-            let u = if tab.url.is_empty() { HOME_URL.to_string() } else { tab.url.clone() };
+            let u = if tab.url == NTP_URL {
+                let html = ntp_html(&self.bookmarks, &self.history);
+                format!("data:text/html;charset=utf-8,{}", percent_encode_data(&html))
+            } else if tab.url.is_empty() {
+                HOME_URL.to_string()
+            } else {
+                tab.url.clone()
+            };
             (u, self.chrome_height(), self.size.0, self.content_height())
         };
         let Some(window) = self.window.clone() else { return };
         let proxy = self.proxy.clone();
-        let (p_nav, p_title, p_load, p_new, p_dl_start, p_dl_done) = (
-            proxy.clone(), proxy.clone(), proxy.clone(), proxy.clone(), proxy.clone(), proxy.clone(),
+        let (p_nav, p_title, p_load, p_new, p_dl_start, p_dl_done, p_ipc) = (
+            proxy.clone(), proxy.clone(), proxy.clone(), proxy.clone(), proxy.clone(), proxy.clone(), proxy.clone(),
         );
         let down_dir = self.down_dir.clone();
 
@@ -496,13 +656,20 @@ impl App {
         builder = with_ram_tuned_args(builder);
         #[cfg(windows)]
         {
-            // Інакше WebView2 ковтає Ctrl+T/W/R/... як браузерні акселератори,
-            // і клавіші не доходять до сторінкового JS (див. SHORTCUT_SCRIPT).
+            // Otherwise WebView2 swallows Ctrl+T/W/R/... as browser accelerators,
+            // and keys never reach page JS (see SHORTCUT_SCRIPT).
             builder = builder.with_browser_accelerator_keys(false);
         }
         builder = builder
             .with_bounds(Self::rect(0, chrome_h, width, content_h))
+            // Standard Chrome UA: Google blocks embedded WebViews
+            // («This browser or app may not be secure») — Sign in with Google
+            // only works with a regular browser User-Agent.
+            .with_user_agent(CHROME_UA)
             .with_initialization_script(SHORTCUT_SCRIPT)
+            .with_ipc_handler(move |req: Request<String>| {
+                let _ = p_ipc.send_event(AppEvent::PageIpc(id, req.body().clone()));
+            })
             .with_navigation_handler(move |u: String| {
                 let _ = p_nav.send_event(AppEvent::Navigated(id, u));
                 true
@@ -540,6 +707,8 @@ impl App {
         match builder.build_as_child(window.as_ref()) {
             Ok(view) => {
                 let engine = WryEngine(view);
+                let z = self.tabs.iter().find(|t| t.id == id).map(|t| t.zoom).unwrap_or(1.0);
+                if z != 1.0 { engine.set_zoom(z); }
                 if is_active {
                     engine.set_visible(true);
                     engine.set_bounds(Self::rect(0, chrome_h, width, content_h));
@@ -555,15 +724,15 @@ impl App {
                 eprintln!("mount tab webview failed: {e}");
                 if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
                     tab.loading = false;
-                    tab.title = "Помилка".into();
+                    tab.title = "Error".into();
                 }
                 self.push_state();
             }
         }
     }
-    /// Активувати вкладку: попередня заморожується (приховується, але лишається
-    /// живою — `apply_layout` ховає її WebView), цільова розморожується на місці
-    /// зі збереженим станом. Ліниву відновлену з сесії монтуємо вперше.
+    /// Activate tab: previous one freezes (hidden but stays
+    /// alive — `apply_layout` hides its WebView), target thaws in place
+    /// with preserved state. Mount a lazy session-restored tab first time.
     fn activate_tab(&mut self, id: u64) {
         if self.tabs.iter().all(|t| t.id != id) {
             return;
@@ -571,6 +740,13 @@ impl App {
         if self.active_id != Some(id) {
             self.active_id = Some(id);
             self.mount_tab(id);
+            // Find bar is tied to the page — hide it on another tab.
+            if self.find_open {
+                self.find_open = false;
+                if let Some(c) = &self.chrome {
+                    let _ = c.evaluate_script("window.__rustHideFind && window.__rustHideFind();");
+                }
+            }
         }
         self.apply_layout();
         if let Some(t) = self.active_tab() {
@@ -585,14 +761,19 @@ impl App {
     fn create_tab(&mut self, url: Option<String>) -> u64 {
         let id = self.next_id;
         self.next_id += 1;
-        let url = url.unwrap_or_else(|| HOME_URL.into());
-        let title = host_of(&url);
+        let url = url.unwrap_or_else(|| NTP_URL.into());
+        let title = if url == NTP_URL {
+            "New Tab".to_string()
+        } else {
+            host_of(&url)
+        };
         self.tabs.push(Tab {
             id,
             title,
             url,
             engine: None,
             loading: true,
+            zoom: 1.0,
         });
         self.active_id = Some(id);
         self.mount_tab(id);
@@ -608,9 +789,22 @@ impl App {
         }
         let was_active = self.active_id == Some(id);
         let idx = self.tabs.iter().position(|t| t.id == id).unwrap();
-        self.tabs.remove(idx); // єдине місце, де WebView знищується
+        // Closed-tab stack for Ctrl+Shift+T (skip NTP/empty).
+        if let Some(t) = self.tabs.get(idx) {
+            if !t.url.is_empty() && t.url != NTP_URL && t.url.starts_with("http") {
+                self.closed_tabs.push(Entry {
+                    url: t.url.clone(),
+                    title: t.title.clone(),
+                    zoom: t.zoom,
+                });
+                if self.closed_tabs.len() > 25 {
+                    self.closed_tabs.remove(0);
+                }
+            }
+        }
+        self.tabs.remove(idx); // only place where the WebView is destroyed
         if self.tabs.is_empty() {
-            // Закриття останньої вкладки = завершення застосунку (як у Chrome).
+            // Closing the last tab = quit the app (as in Chrome).
             self.popup_open = false;
             self.save_session();
             let _ = self.proxy.send_event(AppEvent::Exit);
@@ -637,6 +831,10 @@ impl App {
         self.mount_tab(id);
         if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
             tab.loading = true;
+            if tab.url == NTP_URL || tab.title.is_empty() {
+                tab.title = host_of(&url);
+            }
+            tab.url = url.clone();
             if let Some(engine) = &tab.engine {
                 engine.load(&url);
             }
@@ -657,7 +855,7 @@ impl App {
             title.to_string()
         };
         self.history.retain(|e| e.url != url);
-        self.history.insert(0, Entry { url: url.into(), title });
+        self.history.insert(0, Entry { url: url.into(), title, zoom: 0.0 });
         self.history.truncate(500);
         self.save_history();
     }
@@ -674,6 +872,7 @@ impl App {
                         Entry {
                             url,
                             title: t.title.clone(),
+                            zoom: 0.0,
                         },
                     );
                 }
@@ -683,8 +882,97 @@ impl App {
         }
     }
 
-    /// Шорткати, надіслані зі сторінкового JS (SHORTCUT_SCRIPT), коли фокус
-    /// у контентній WebView і клавіатура не доходить до chrome UI.
+
+    fn set_active_zoom(&mut self, zoom: f32) {
+        let zoom = zoom.clamp(0.25, 5.0);
+        if let Some(t) = self.tabs.iter_mut().find(|t| Some(t.id) == self.active_id) {
+            t.zoom = zoom;
+            if let Some(e) = &t.engine { e.set_zoom(zoom); }
+        }
+        self.push_state();
+    }
+    fn zoom_active(&mut self, dir: f32) {
+        let cur = self.active_tab().map(|t| t.zoom).unwrap_or(1.0);
+        // Steps as in Chrome: 80/90/100/110/125/150/175/200/250/300/400/500
+        let steps = &ZOOM_STEPS;
+        let next = if dir > 0.0 {
+            steps.iter().find(|&&v| v > cur + 0.001).copied().unwrap_or(5.0)
+        } else {
+            steps.iter().rev().find(|&&v| v < cur - 0.001).copied().unwrap_or(0.25)
+        };
+        self.set_active_zoom(next.min(5.0));
+    }
+    fn open_find(&mut self) {
+        self.find_open = true;
+        self.apply_layout();
+        self.push_state();
+        if let Some(c) = &self.chrome {
+            let _ = c.evaluate_script("window.__rustShowFind && window.__rustShowFind();");
+        }
+    }
+    fn close_find(&mut self) {
+        self.find_open = false;
+        if let Some(e) = self.active_tab().and_then(|t| t.engine.as_ref()) {
+            let _ = e.0.evaluate_script("window.__kikyaFind && window.__kikyaFind('',1);");
+        }
+        self.apply_layout();
+        self.push_state();
+        if let Some(c) = &self.chrome {
+            let _ = c.evaluate_script("window.__rustHideFind && window.__rustHideFind();");
+        }
+    }
+    fn run_find(&mut self, q: &str, dir: i32) {
+        if let Some(e) = self.active_tab().and_then(|t| t.engine.as_ref()) {
+            if let Ok(qj) = serde_json::to_string(q) {
+                let _ = e.0.evaluate_script(&format!("window.__kikyaFind && window.__kikyaFind({qj},{dir});"));
+            }
+        }
+    }
+    fn reopen_closed(&mut self) {
+        if let Some(e) = self.closed_tabs.pop() {
+            let id = self.create_tab(Some(e.url.clone()));
+            if e.zoom > 0.0 && (e.zoom - 1.0).abs() > 0.001 {
+                if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) {
+                    t.zoom = e.zoom;
+                    if let Some(en) = &t.engine { en.set_zoom(e.zoom); }
+                }
+                self.push_state();
+            }
+        }
+    }
+    fn handle_page_ipc(&mut self, id: u64, body: &str) {
+        let Ok(v) = serde_json::from_str::<Value>(body) else { return };
+        match v.get("type").and_then(Value::as_str) {
+            Some("shortcut") => self.handle_shortcut(&v),
+            Some("zoom_in") => self.zoom_active(1.0),
+            Some("zoom_out") => self.zoom_active(-1.0),
+            Some("zoom_reset") => self.set_active_zoom(1.0),
+            Some("set_zoom") => { if let Some(z)=v.get("zoom").and_then(Value::as_f64) { self.set_active_zoom(z as f32); } }
+            Some("reopen_closed") => self.reopen_closed(),
+            Some("find_open") => self.open_find(),
+            Some("find_close") => self.close_find(),
+            Some("find_query") => {
+                let q = v.get("q").and_then(Value::as_str).unwrap_or("");
+                let dir = v.get("dir").and_then(Value::as_i64).unwrap_or(1);
+                self.run_find(q, if dir < 0 { -1 } else { 1 });
+            }
+            Some("find_result") => {
+                let count = v.get("count").and_then(Value::as_u64).unwrap_or(0);
+                if let Some(c) = &self.chrome {
+                    let _ = c.evaluate_script(&format!("window.__rustFindResult && window.__rustFindResult({count});"));
+                }
+            }
+            Some("ntp_navigate") => {
+                if let Some(u) = v.get("url").and_then(Value::as_str) {
+                    if self.active_id != Some(id) { self.activate_tab(id); }
+                    self.navigate_active(u);
+                }
+            }
+            _ => {}
+        }
+    }
+    /// Shortcuts sent from page JS (SHORTCUT_SCRIPT) when focus
+    /// is in the content WebView and keyboard does not reach chrome UI.
     fn handle_shortcut(&mut self, v: &Value) {
         match v.get("action").and_then(Value::as_str) {
             Some("focus_addr") => {
@@ -730,7 +1018,7 @@ impl App {
                 let digit = v.get("digit").and_then(Value::as_u64).unwrap_or(1) as usize;
                 if !self.tabs.is_empty() {
                     let n = self.tabs.len();
-                    // Як у Chrome: Ctrl+9 — остання вкладка, Ctrl+1..8 — за номером.
+                    // As in Chrome: Ctrl+9 — last tab, Ctrl+1..8 — by number.
                     let idx = if digit >= 9 {
                         n - 1
                     } else {
@@ -751,6 +1039,11 @@ impl App {
                 }
             }
             Some("home") => self.navigate_active(HOME_URL),
+            Some("zoom_in") => self.zoom_active(1.0),
+            Some("zoom_out") => self.zoom_active(-1.0),
+            Some("zoom_reset") => self.set_active_zoom(1.0),
+            Some("find") => self.open_find(),
+            Some("reopen_closed") => self.reopen_closed(),
             Some("toggle_bookmark") => self.toggle_bookmark_active(),
             _ => {}
         }
@@ -890,7 +1183,7 @@ impl ApplicationHandler<AppEvent> for App {
             .with_title("Kikya Browser")
             .with_inner_size(LogicalSize::new(DEFAULT_W, DEFAULT_H))
             .with_window_icon(window_icon())
-            // Безрамкове вікно: кастомні caption-кнопки у вкладковій смузі (як у Chrome).
+            // Frameless window: custom caption buttons in the tab strip (as in Chrome).
             .with_decorations(false);
         let window = Arc::new(event_loop.create_window(attrs).expect("create window"));
         self.size = {
@@ -899,13 +1192,13 @@ impl ApplicationHandler<AppEvent> for App {
         };
         self.window = Some(window.clone());
 
-        // Chrome UI: окрема WebView поверх вікна (вкладки + адресний рядок у стилі Chromium).
+        // Chrome UI: separate WebView over the window (tabs + Chromium-style address bar).
         let proxy = self.proxy.clone();
         let mut chrome_builder = WebViewBuilder::new_with_web_context(&mut self.web_context);
         chrome_builder = with_ram_tuned_args(chrome_builder);
         #[cfg(windows)]
         {
-            // Інакше WebView2 ковтає Ctrl+L/T/... і вони не доходять до JS chrome UI.
+            // Otherwise WebView2 swallows Ctrl+L/T/... and they never reach chrome UI JS.
             chrome_builder = chrome_builder.with_browser_accelerator_keys(false);
         }
         match chrome_builder
@@ -921,13 +1214,13 @@ impl ApplicationHandler<AppEvent> for App {
             Err(e) => eprintln!("create chrome webview failed: {e}"),
         }
 
-        // Початкові вкладки: явний URL з командного рядка > відновлена сесія > домашня.
+        // Initial tabs: explicit CLI URL > restored session > home.
         let initial = self.initial_url.take();
         if let Some(url) = initial {
             self.create_tab(Some(url));
         } else if !self.initial_tabs.is_empty() {
-            // Відновлюємо всі вкладки як ліниві (engine = None), монтуємо лише активну —
-            // решта підвантажаться при першому переході на них (економія RAM).
+            // Restore all tabs as lazy (engine = None), mount only the active one —
+            // the rest load on first switch to them (RAM saving).
             let saved_active = self.initial_active;
             for e in std::mem::take(&mut self.initial_tabs) {
                 let id = self.next_id;
@@ -943,6 +1236,7 @@ impl ApplicationHandler<AppEvent> for App {
                     url: e.url,
                     engine: None,
                     loading: false,
+                    zoom: if e.zoom > 0.0 { e.zoom } else { 1.0 },
                 });
             }
             let active_idx = saved_active.min(self.tabs.len().saturating_sub(1));
@@ -987,7 +1281,13 @@ impl ApplicationHandler<AppEvent> for App {
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: AppEvent) {
         match event {
             AppEvent::Ipc(body) => self.handle_ipc(&body),
+            AppEvent::PageIpc(id, body) => self.handle_page_ipc(id, &body),
             AppEvent::Navigated(id, url) => {
+                // NTP loads as data:text/html... — keep the NTP marker so the
+                // omnibox stays empty and the tab isn't saved to the session.
+                if url.starts_with("data:") {
+                    return;
+                }
                 let is_active = self.active_id == Some(id);
                 let mut tab_title = String::new();
                 if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
@@ -1037,7 +1337,7 @@ impl ApplicationHandler<AppEvent> for App {
     }
 }
 
-/// Іконка вікна з вбудованого PNG (assets/icon.png). На не-Windows — None.
+/// Window icon from embedded PNG (assets/icon.png). None on non-Windows.
 fn window_icon() -> Option<winit::window::Icon> {
     #[cfg(windows)]
     {
@@ -1064,7 +1364,7 @@ fn main() {
     let _ = std::fs::create_dir_all(profile.join("webview2"));
     let bookmarks: Vec<Entry> = load_json(&profile.join("bookmarks.json"));
     let history: Vec<Entry> = load_json(&profile.join("history.json"));
-    // Сесія попереднього запуску: вкладки відновляться ліниво (лише активна змонтується одразу).
+    // Previous session: tabs restore lazily (only the active one mounts immediately).
     let session: Option<Session> = load_json(&profile.join("session.json"));
     let (initial_tabs, initial_active) = match session {
         Some(s) if !s.tabs.is_empty() => (s.tabs, s.active),
@@ -1080,8 +1380,8 @@ fn main() {
         proxy,
         window: None,
         chrome: None,
-        // Спільний контекст = спільні куки/storage/кеш для всіх вкладок,
-        // каталог на диску = персистентність між запусками.
+        // Shared context = shared cookies/storage/cache for all tabs,
+        // disk directory = persistence between runs.
         web_context: WebContext::new(Some(profile.join("webview2"))),
         tabs: Vec::new(),
         active_id: None,
@@ -1097,6 +1397,8 @@ fn main() {
         maximized: false,
         initial_tabs,
         initial_active,
+        closed_tabs: Vec::new(),
+        find_open: false,
     };
     event_loop.run_app(&mut app).expect("run event loop");
 }
@@ -1119,7 +1421,7 @@ mod tests {
 
     #[test]
     fn normalize_phrase_becomes_search() {
-        let u = normalize_url("rust браузер");
+        let u = normalize_url("rust browser");
         assert!(u.starts_with("https://html.duckduckgo.com/html/?q="), "{u}");
     }
 

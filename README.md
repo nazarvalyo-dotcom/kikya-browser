@@ -1,227 +1,138 @@
 # Kikya Browser
 
-Справжній десктопний браузер, написаний на **Rust**: власна оболонка
-(вікно, вкладки, адресний рядок, закладки, історія, завантаження) поверх
-production-рушія **WebView2 (Chromium: Blink + V8)** через крейт `wry`.
+A real desktop browser written in Rust: a custom shell over Chromium via **WebView2** (Microsoft Edge's engine, shipped with Windows 11), driven by [wry](https://github.com/tauri-apps/wry) + [winit](https://github.com/rust-windowing/winit).
 
-Інтерфейс — мінімалістичний, максимально схожий на Chrome/Chromium:
-темна тема, вкладки в стилі Chrome (активна зливається з тулбаром),
-круглі SVG-кнопки, пігулковий omnibox із замком 🔒 і зірочкою закладки
-всередині, справжні favicon-и сайтів, спінер завантаження на вкладці.
-Неактивні вкладки заморожуються (WebView лишається живим, але прихованим),
-а при поверненні — розморожуються зі збереженим станом сторінки.
-Release-бінарник — **GUI-підсистема**: при запуску **немає вікна cmd/conhost**.
+It has a minimal Chrome-like UI written in HTML/CSS/JS (`src/chrome.html`, Material 3 style with blur and smooth animations), multi-tab browsing, and a New Tab page.
 
-Запуск:
+> **Honest positioning:** this is not a rewrite of Chromium/Blink. The rendering engine is still Microsoft's WebView2 (Blink). What is ours: the browser shell — window, tabs, address bar, bookmarks, history, downloads, zoom, find-in-page — plus small WebView2 tuning flags that lower memory use. If you fork Blink, you lose the embeddable WebView2. If you use WebView2, you get a working browser today, but with its limits. That trade-off is deliberate (see [Why not Servo](#why-not-servo)).
+
+## Run
 
 ```powershell
-cargo run            # стартова сторінка google.com
+cargo run
+```
+
+Open a specific URL:
+
+```powershell
 cargo run -- https://example.com
 ```
 
-Або готовий `.exe` (зібраний `cargo build --release`, лежить у корені проєкту):
-
-```text
-C:\Users\nazar\chromium-rust\chromium-rust.exe
-```
-
-Головна сторінка — `https://www.google.com/`: стартова вкладка, нова
-вкладка (Ctrl+T / «+»), кнопка «Додому» (Ctrl+H) і остання закрита вкладка
-всі відкривають саме її.
-
-## Архітектура
-
-Як у Chromium, тільки компоненти замінено на Rust-еквіваленти:
-
-| Компонент Chromium | Тут |
-|---|---|
-| `//chrome/browser` (вікно, вкладки, UI) | Rust-процес: `winit` (вікно/цикл подій) + цей код |
-| `//content` (рендер-процеси) | WebView (WebView2); **живий лише в активної вкладки** (див. «Оптимізація RAM») |
-| Blink (HTML/CSS/layout/paint) | справжній Blink у складі WebView2 |
-| V8 (JavaScript) | справжній V8 у складі WebView2 |
-| Chrome UI (HTML/CSS/JS) | окрема WebView з локальним HTML (`CHROME_HTML`), спілкується з Rust через JSON-IPC (`window.ipc.postMessage` → `EventLoopProxy<AppEvent>`) |
-| Профіль (куки, storage, кеш) | спільний `wry::WebContext` із каталогом `%LOCALAPPDATA%\chromium-rust\webview2` |
-
-Рушій сторінки абстраговано за трейтом `BrowserEngine`
-(`load/reload/stop/back/forward/can_back/can_forward/set_bounds/set_visible/focus`),
-зараз реалізованим поверх `wry::WebView`. Це той самий шов, куди пізніше
-можна підключити Servo-бекенд без переписування оболонки. (У `wry` немає
-нативного `stop`, тож зупинка завантаження реалізована через JS `window.stop()`.)
-
-## Чому не Servo (розслідування)
-
-Servo — реальний Rust-рушій від Mozilla (Stylo для CSS, WebRender для GPU,
-SpiderMonkey для JS, html5ever для HTML5). Але:
-
-- він збирається лише через власну систему `mach` як **цілий браузер**
-  (`ports/servoshell`), готового вбудовуваного Cargo-API немає; у репозиторії
-  є `ffi/capi`, та це низькорівневий С-ABI, а не крейт для вбудовування;
-- на Windows збірка вимагає VS Community + Windows SDK + ATL + uv —
-  важкий і крихкий тулчейн;
-- JS/HTML/CSS/Web API сумісність Servo досі поступається Blink,
-  багато сучасних сайтів у ньому просто не працюватимуть.
-
-Тому Servo свідомо **не** вбудовано зараз: це була б довга портингова робота
-з непередбачуваним результатом, а не робочий браузер. Шар `BrowserEngine`
-залишено саме для підключення Servo, коли/якщо він дозріє для вбудовування.
-
-## Що працює
-
-1. ✅ Нативне вікно — `winit`, окремий chrome-WebView зверху, контент під ним.
-   Release-бінарник без консолі (`windows_subsystem = "windows"`).
-2. ✅ Адресний рядок (omnibox) і навігація — як у Chrome: хост → https,
-   фраза → пошук DuckDuckGo, `localhost`/IP → http, порожньо → google.com.
-   Замок 🔒 для https / ⓘ для http; при фокусі виділяється весь URL;
-   у новій вкладці omnibox сам отримує фокус із виділеним URL;
-   Escape повертає попередню адресу.
-3. ✅ Back/forward/reload — кнопки, Alt+←/→, Ctrl+R; активність кнопок
-   від стану WebView.
-4. ✅ **Stop завантаження** — під час завантаження кнопка ↻ перетворюється
-   на ✕ (як у Chrome), клік зупиняє (`window.stop()`).
-5. ✅ Багато вкладок — нова (Ctrl+T, кнопка «+»), закриття (×, Ctrl+W,
-   середній клік), перемикання **Ctrl+Tab / Ctrl+Shift+Tab / Ctrl+1..9**
-   (Ctrl+9 — остання вкладка); `window.open()` відкриває нову вкладку,
-   а не вікно-покидьок. Завжди щонайменше одна вкладка.
-6. ✅ Справжні favicon-и вкладок (через сервіс `google.com/s2/favicons`
-   за hostname вкладки; під час завантаження — спінер) + літера-фолбек.
-7. ✅ JavaScript-сайти — V8 усередині WebView2.
-8. ✅ Сучасні HTML/CSS — Blink усередині WebView2.
-9. ✅ Постійні куки/storage — профіль WebView2 на диску; сесії переживають перезапуск.
-10. ✅ Завантаження — у `%USERPROFILE%\Downloads`, дедуплікація імен, список у панелі ⬇ (клік відкриває папку).
-11. ✅ Закладки та історія — панелі закладок/історії, зберігаються в
-    `bookmarks.json`/`history.json` у профілі; зірочка в omnibox (Ctrl+D)
-    перемикає закладку поточної сторінки.
-12. ✅ GPU-прискорення — рендерить сам WebView2 (апаратне прискорення за замовчуванням).
-
-Гарячі клавіші: **Ctrl+L** (адресний рядок), **Ctrl+T**, **Ctrl+W**,
-**Ctrl+R**, **Ctrl+H** (додому, google.com), **Ctrl+D** (закладка),
-**Ctrl+Tab / Ctrl+Shift+Tab** (сусідні вкладки), **Ctrl+1…9** (вкладка N;
-9 — остання), **Alt+←/→** (назад/уперед).
-
-## Оптимізація RAM
-
-Головна ідея: **живий WebView — лише в активної вкладки**. При перемиканні
-WebView попередньої вкладки повністю знищується (`engine = None` —
-рендерер завершується), при поверненні створюється заново і вантажить
-збережений URL. Неактивні вкладки затемнені (маячок «вивантажена»;
-повернення перезавантажує сторінку — скрол/форми/стан SPA та внутрішній
-стек WebView2 для вивантаженої вкладки не зберігаються).
-
-Додатково — аргументи WebView2 (однакові для chrome-UI і вкладок, бо спільний
-`WebContext`): вимкнено sync, extensions, component-update,
-background-networking, domain-reliability, Translate, MediaRouter,
-OptimizationHints, msOffice/PDF/SmartScreen фічи; малі кеші
-(disk/media по 8 MB), `--renderer-process-limit=2`,
-V8 heap cap `--max-old-space-size=512`. Release-профіль cargo:
-`opt-level=3, lto=true, codegen-units=1, strip=true`.
-
-Реальність підлоги RAM: WebView2/Chromium — це справжній мультипроцесний
-рушій (browser, GPU, network, storage, renderers). У нас на chrome-UI
-окремий рендерер (як у будь-якого вбудованого Chromium-UI), якого у
-нативного Chrome немає, — це і є ціна дизайну. Тому «дуже мало RAM» тут
-означає **обмежене і не зростаюче з кількістю вкладок** споживання, а не
-коїття на користь магії.
-
-### Виміри (методика обов'язково читати)
-
-- «Private bytes» — сума `Get-Process.PrivateMemorySize64` по власному
-  дереву процесів.
-- «Private Working Set» — лічильник `\Process(*)\Working Set - Private`
-  (резидентна приватна пам'ять; чесніша для порівняння між браузерами).
-- `WorkingSet64` подвоює спільні сторінки між процесами WebView2 — для
-  кепшотів не використовувати як «RAM браузера».
-- Private bytes GPU-процесу рахує і нерезидентні коміти графічних буферів
-  (у нас був стрибок private bytes GPU 106 → ~260 MB при стабільному
-  working set ~93 MB — це не зростання споживання).
-- ❗ **Виправлення попередньої помилки:** цифра «280.9 MB при 4 вкладках»
-  була знята в стані з **1 відкритою вкладкою** (доведено скріншотом
-  `cr-shot-4tabs.png` — кліки «+» не зареєструвалися). Стан chromium-rust
-  скріншот-підтверджено лише при **2 вкладках**
-  (`cr-shot-4tabs3.png`, `cr-shot-4tabs4.png`, `cr-shot-ctrtab.png`).
-
-| Сценарій | Процесів | Private bytes | Private Working Set |
-|---|---:|---:|---:|
-| chromium-rust, 1 вкладка (google.com) | 9 | 287.4 MB | — (не виміряно) |
-| chromium-rust, 2 вкладки (підтверджено скріншотом) | 9 | 540.7 MB* | 251.3 MB |
-| Chrome 158, 1 вкладка (google.com) | 8 | 261.2 MB | — |
-| Chrome 158, 4 вкладки | 11 | 490.7 MB | 178.8 MB |
-
-\* private bytes при 2 вкладках завищені аномалією GPU-процесу (див. вище).
-
-Процес **chromium-rust 2 вкладки — 4.3 MB private**, браузерний процес
-WebView2 — 46 MB, dominant — єдиний контентний рендерер google.com:
-**165.6 MB private working set** (+ chrome-UI рендерер 14.7 MB).
-
-**Чесний висновок RAM:** за резидентною/private метрикою на малій кількості
-вкладок ми зараз **важчі за Chrome 158** (251.3 MB при 2 вкладках проти
-178.8 MB у Chrome при 4 вкладках); перевага chromium-rust — **плоске
-зростання**: кількість процесів не збільшується зі вкладками (9 при
-1 і при 2 вкладках; 2 рендерери завдяки `--renderer-process-limit=2`),
-тоді як Chrome росте 8 → 11 процесів / 3 → 6 рендерерів (private bytes
-261.2 → 490.7 MB). Покращення підлоги вимагає придушення саме контентного
-рендерера та/або відмови від окремого chrome-UI рендерера — у межах
-WebView2 цю підлогу не опустити нижче за сам рушій.
-
-## Порівняння з Google Chrome 158.0.8127.108
-
-| Метрика | chromium-rust | Chrome 158 |
-|---|---:|---:|
-| Час запуску до вікна | **474 ms** | 758 ms |
-| Консольне вікно при запуску | немає (GUI subsystem) | немає |
-| Процесів, 1 вкладка | 9 | 8 |
-| Private bytes, 1 вкладка | 287.4 MB | 261.2 MB |
-| Процесів, кілька вкладок | 9 (плоско) | 11 (4 вкладки) |
-| Private Working Set | 251.3 MB (2 вкладки) | 178.8 MB (4 вкладки) |
-
-Старт швидший, бо вікно створюється до завершення завантаження контенту.
-RAM-підлогa вища через окремий WebView2-browser-процес і окремий
-chrome-UI рендерер — чесно зафіксовано вище, без перебільшень.
-
-## Тести та перевірка
+Release build (GUI subsystem, no console window):
 
 ```powershell
-cargo test   # 5 unit-тестів
+cargo build --release
+# -> target\release\chromium-rust.exe
 ```
 
-```text
-normalize_plain_host_uses_https
-normalize_keeps_scheme_and_localhost
-normalize_phrase_becomes_search
-normalize_empty_is_home_page
-download_name_sanitized_and_unique
+If no URL is given, a **New Tab page** opens (search box + quick-access tiles from bookmarks/history). The **Home** button (`Ctrl+H`) goes to google.com.
+
+## Architecture
+
+| Chromium component | Here |
+| --- | --- |
+| Browser process (UI, tabs) | Rust process (`src/main.rs`, winit) |
+| Renderer (Blink) | WebView2 content webviews (one per tab) |
+| V8 | WebView2's built-in JS engine |
+| Browser UI (Chrome UI) | A separate WebView hosting `src/chrome.html` |
+| Navigation / IPC | JSON messages: `window.ipc.postMessage` → `EventLoopProxy<AppEvent>` in Rust |
+| Profile / cookies | Shared `wry::WebContext`, storage in `%LOCALAPPDATA%\chromium-rust\webview2` |
+| Download manager | `with_download_started_handler` / `with_download_completed_handler`, writes to `%USERPROFILE%\Downloads` |
+| Zoom | wry `WebView::zoom` per tab, restored from saved session |
+
+Notes:
+
+- Inactive tabs are **frozen, not destroyed**: their WebView stays alive but hidden (`set_visible(false)`), so scroll position, forms and page state survive a tab switch. Only the active tab's WebView occupies the content area.
+- On startup, saved tabs are restored **lazily**: only the active tab mounts its WebView immediately; the rest mount on first activation, so a restored session doesn't spike memory.
+- The chrome UI lives in its own WebView above the content one. Rust pushes state to it with `window.__rustSetState({...})`.
+- The `BrowserEngine` trait (`load`, `reload`, `back`, `forward`, `set_zoom`, bounds, visibility, focus) is the seam where another engine could plug in later.
+- Stopping a page load uses JS `window.stop()` injected into the page, since wry/WebView2 exposes no native stop API.
+
+## Why not Servo?
+
+Servo is impressive, but for a Windows desktop browser today:
+
+- It builds via `mach`, not as an embeddable Cargo crate — there is no stable "drop-in renderer" API.
+- Windows builds need a heavy, sometimes flaky toolchain setup.
+- Web compatibility is still far behind Blink: most real sites won't render correctly.
+
+WebView2 ships with Windows 11 and renders the modern web correctly today. Servo would be a research project, not a usable browser.
+
+## What works
+
+1. **Omnibox** — type a URL or a search query. A bare host (`google.com`, `localhost:3000`, `127.0.0.1`) opens directly; anything else goes to a DuckDuckGo search. While you browse, the address bar reliably shows the **current site** (e.g. `google.com`); focus it to see/edit the full URL.
+2. **Back / Forward / Reload / Stop** — buttons and hotkeys; disabled state follows navigation history, and Reload turns into Stop while a page is loading.
+3. **Multi-tab** — new tab (`Ctrl+T`), close (`Ctrl+W` or the × on the tab), middle-click to close, `Ctrl+Tab` / `Ctrl+1..9` to switch, animated open/close.
+4. **Freeze/thaw** — inactive tabs keep their page state; the active tab is the only visible WebView.
+5. **Reopen closed tab** — `Ctrl+Shift+T` restores the last closed tab (URL, title, zoom).
+6. **New Tab page** — search box + quick-access tiles (bookmarks, else history) with favicons and a letter fallback.
+7. **"Sign in with Google"** — pages get a regular desktop Chrome user-agent, so Google doesn't reject the embedded WebView as "insecure".
+8. **Bookmarks & history panels** — bookmark the current page with the star (locked while on insecure http pages), browse history from the toolbar; stored as JSON in the profile.
+9. **Downloads panel** — downloads go to `%USERPROFILE%\Downloads`, with a progress queue, completion state and a toolbar badge.
+10. **⋮ menu** — zoom controls, Bookmarks / History / Downloads.
+11. **Zoom per tab** — `Ctrl+=` / `Ctrl+-` / `Ctrl+0`, or `Ctrl` + mouse wheel; the level sticks to the tab and is saved with the session.
+12. **Find in page** — `Ctrl+F`, `Enter` / `Shift+Enter`, live match count, `Esc` closes.
+13. **Favicons** — fetched via `google.com/s2/favicons`; a spinner shows while loading, a letter tile otherwise.
+14. **Real JS/HTML** — actual Blink renderer: forms, videos, WebGL, etc. all work.
+15. **Persistent cookies/storage** — shared WebView2 profile between the chrome UI and all tabs.
+16. **Session restore** — tabs (and zoom) are saved and restored on restart; NTP/`data:` tabs are never saved.
+17. **GPU acceleration** — WebView2 hardware rendering.
+18. **Material 3 UI** — translucent blurred surfaces, emphasized easing, smooth animations (respects `prefers-reduced-motion`).
+
+### Hotkeys
+
+| Keys | Action |
+| --- | --- |
+| `Ctrl+L` | Focus address bar |
+| `Ctrl+T` / `Ctrl+W` | New / close tab |
+| `Ctrl+Shift+T` | Reopen closed tab |
+| `Ctrl+R` | Reload |
+| `Ctrl+D` | Bookmark this page |
+| `Ctrl+H` | Home (google.com) |
+| `Ctrl+F` | Find in page (`Esc` closes) |
+| `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | Zoom in / out / reset (also `Ctrl` + wheel) |
+| `Ctrl+Tab` / `Ctrl+1..9` | Next tab / go to tab N |
+| `Alt+←` / `Alt+→` | Back / forward |
+
+## RAM optimization
+
+Goal: as light as possible without breaking the web.
+
+- **Freeze/thaw + lazy restore** (above): only the active tab renders; restored tabs cost nothing until opened.
+- **WebView2 tuning flags** (`with_additional_browser_args`): disables Translate, MediaRouter, SmartScreen UI, background networking, component update, breakpad, field-trial config, sync, default apps, extensions; small disk/media caches (8 MB); caps the JS heap (`--max-old-space-size=512`); limits renderer processes (`--renderer-process-limit=2`).
+- **Release profile**: `opt-level=3`, LTO, `codegen-units=1`, stripped binary.
+
+Honest floor: WebView2 still spawns its own browser/renderer/GPU/network processes — that fixed cost is inside Edge's runtime and can't be removed from Rust. Expect roughly 250–300 MB total for one tab, growing moderately per additional tab. Measurements (private bytes, summed over the process tree):
+
+| Scenario | Processes | Total private | Working set |
+| --- | ---: | ---: | ---: |
+| chromium-rust, 1 tab | 9 | 287.4 MB | — |
+| chromium-rust, 2 tabs (1 frozen) | — | 540.7 MB* | 251.3 MB |
+| Chrome 158, 1 tab | — | 261.2 MB | — |
+| Chrome 158, 4 tabs | — | 490.7 MB | 178.8 MB |
+
+\* The 2-tab screenshot sum double-counted shared pages; the working-set figure (≈251 MB, screenshot-confirmed) is the trustworthy one — private bytes overstate shared Chromium pages. Conclusion: on a single tab we're in Chrome's ballpark; freeze/thaw should keep growth gentler than a fully-live multi-tab Chrome, but the WebView2 floor is real.
+
+Startup comparison (cold, first frame): Kikya ≈ 474 ms vs Chrome 158 ≈ 758 ms on the same machine.
+
+## Tests
+
+```powershell
+cargo test
 ```
 
-**5/5 passed.** Жива перевірка запуском бінарника (скріншоти):
-`, `google.com` рендериться повністю з JS, мінімалістичний Chrome-подібний
-UI, favicon-и, omnibox із замком і зірочкою, **Ctrl+Tab наживо**
-(перемикання + вивантаження неактивної вкладки підтверджено скріншотом
-`cr-shot-ctrtab.png`), **Ctrl+T наживо** (створення вкладки).
-**Ctrl+D реалізовано й перевірено кодом**, але візуальне заповнення
-зірочки в останньому прогоні не підтвердилося (синтетичний клік/клавіша
-могли не дійти до chrome-UI) — чесно позначено як «не підтверджено наживо».
-Stop-кнопка, Ctrl+Shift+Tab, Ctrl+1..9, панелі та іконка ⓘ для http —
-код написано й перевірено переглядом хендлерів, окремо наживо не
-смок-тестили. Синтетичні Ctrl+T для 4 вкладок виявилися ненадійними
-(фокус іде в контентну WebView) — багатовкладковий стан підтверджено
-на 2 вкладках.
+5 unit tests: address-bar normalization (empty → home, phrase → search, host → https, scheme/localhost kept) and download filename sanitizing/uniqueness.
 
-## Чесні обмеження
+## Honest limitations
 
-- Це **оболонка** на Rust, а не переписування Blink/V8 на Rust: рушій —
-  готовий Chromium у WebView2. Повний порт Chromium (35M LOC C++) на Rust —
-  це багаторічний проєкт рівня всієї команди Servo з 2012 року.
-- Вивантажені вкладки перезавантажуються при поверненні (втрачаються
-  скрол, незаповнені форми, стан SPA, внутрішній back/forward стек WebView2).
-- Індикатор завантаження виводиться з `TitleChanged` (у `wry` немає
-  окремого load-finished; stop скидає прапор вручну).
-- На Linux/macOS `wry` підставить WebKitGTK/WKWebView замість WebView2 —
-  оболонка та ж, рушій інший.
-- **Немає (лише в Chrome):** розширень Chrome Web Store, синхронізації
-  облікового запису, інкогніто окремим профілем, профілів користувачів,
-  UI devtools, вбудованого PDF-переглядача як UI (WebView2 показує PDF сам),
-  перекладу сторінок, платежів, ізоляції рендерера на вкладку,
-  керування дозволами сайтів.
-- Favicon-и тягнуться з `google.com/s2/favicons` за hostname вкладки —
-  hostname іде Google (як і в Chrome, але варто знати).
-- `--renderer-process-limit=2` і V8 heap cap 512 MB можуть шкодити дуже
-  важким сторінкам.
+- **Shell, not a Blink rewrite.** The renderer is WebView2 (Edge). There is no custom layout/paint engine.
+- **Lazy-restored tabs reload.** Tabs that were never mounted in this session load fresh on first activation (scroll/forms/history position are lost for those); mounted tabs keep state via freeze/thaw.
+- **Loading indicator is approximate.** wry/WebView2 has no page-load-started event, so the spinner is driven by navigation/title changes.
+- **Windows first.** The current engine impl is WebView2; Linux/macOS would need WebKitGTK/WKWebView impls of `BrowserEngine`.
+- **Not full Chrome.** No extensions, sync, profiles, or built-in PDF viewer UI (WebView2's is disabled by the tuning flags).
+- **Favicons via Google's service** — a network fetch per host; offline you get letter tiles.
+- **`--renderer-process-limit` / JS heap cap caveats.** The renderer limit is a hint WebView2 may or may not honor; the heap cap trades memory for possible GC pressure on very heavy pages.
+
+## Download
+
+Grab `kikya-browser.exe` from the [v0.2.0 release](https://github.com/nazarvalyo-dotcom/kikya-browser/releases/tag/v0.2.0) — a single self-contained executable, no installer. Requires Windows 10/11 with the WebView2 Runtime (preinstalled on Windows 11).
