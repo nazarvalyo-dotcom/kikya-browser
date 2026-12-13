@@ -193,8 +193,8 @@ fn do_uninstall(dir: &Path, silent: bool) {
     // Give the killed browser a moment to release its file locks.
     std::thread::sleep(Duration::from_millis(800));
     let _ = std::fs::remove_file(dir.join(APP_EXE));
-    // Delete everything except ourselves; a delayed cmd removes the
-    // folder once this process has exited.
+    // Delete everything except ourselves; the --cleanup helper below
+    // removes the folder once this process has exited.
     if let Ok(entries) = std::fs::read_dir(dir) {
         let me = std::env::current_exe().ok();
         for entry in entries.flatten() {
@@ -204,11 +204,18 @@ fn do_uninstall(dir: &Path, silent: bool) {
             }
         }
     }
-    let cleanup = format!(
-        "timeout /t 2 /nobreak >nul & rmdir /s /q \"{}\"",
-        dir.to_string_lossy()
-    );
-    let _ = hidden("cmd", &["/C", &cleanup]).spawn();
+    // Delayed cleanup: spawn a temp copy of ourselves (--cleanup mode)
+    // that removes the install folder after this process has exited.
+    if let Ok(me) = std::env::current_exe() {
+        let helper = std::env::temp_dir().join("kikya-cleanup.exe");
+        if std::fs::copy(&me, &helper).is_ok() {
+            let _ = hidden(
+                helper.to_string_lossy().as_ref(),
+                &["--cleanup", &dir.to_string_lossy()],
+            )
+            .spawn();
+        }
+    }
     if !silent {
         msg(APP_NAME, "Kikya Browser has been uninstalled.");
     }
@@ -249,6 +256,41 @@ fn do_install(dir: &Path, silent: bool, no_launch: bool) -> bool {
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    // Delayed-cleanup helper spawned by do_uninstall(): wait for the
+    // uninstaller process to exit, remove the install folder, then
+    // delete this temp copy of ourselves.
+    if args.get(1).map(|s| s.as_str()) == Some("--cleanup") {
+        std::thread::sleep(Duration::from_secs(2));
+        if let Some(target) = args.get(2) {
+            let _ = std::fs::remove_dir_all(target);
+        }
+        if let Ok(me) = std::env::current_exe() {
+            // A running exe cannot be deleted directly: rename it out
+            // of the way, and let a detached PowerShell sleeper remove
+            // it once this process has exited.
+            let renamed = me.with_extension("del");
+            let _ = std::fs::rename(&me, &renamed);
+            let victim = if renamed.exists() { &renamed } else { &me };
+            let script = format!(
+                "Start-Sleep -Seconds 2; Remove-Item -Force -LiteralPath '{}' -ErrorAction SilentlyContinue",
+                ps_single_quote(&victim.to_string_lossy())
+            );
+            let _ = hidden(
+                "powershell",
+                &[
+                    "-NoProfile",
+                    "-WindowStyle",
+                    "Hidden",
+                    "-NonInteractive",
+                    "-Command",
+                    &script,
+                ],
+            )
+            .spawn();
+            let _ = std::fs::remove_file(victim);
+        }
+        return;
+    }
     let has = |flag: &str| args.iter().any(|a| a == flag);
     let silent = has("--silent");
     let no_launch = has("--no-launch");
