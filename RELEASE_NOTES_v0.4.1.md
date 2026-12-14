@@ -13,4 +13,4 @@ Hotfix for v0.4.0.
 - `KikyaBrowser-Setup.exe` — installer
 - `kikya-browser.exe` — portable build
 
-Website: https://r41593215-lgtm.github.io/kikya-site/
+Website: https://nazarvalyo-dotcom.github.io/kikya-site/
