@@ -1270,7 +1270,12 @@ impl App {
                 if z != 1.0 { engine.set_zoom(z); }
                 if is_active {
                     engine.set_visible(true);
-                    engine.set_bounds(Self::rect(0, chrome_h, width, content_h));
+                    engine.set_bounds(Self::rect(
+                        inset,
+                        inset + chrome_h,
+                        width.saturating_sub(inset * 2),
+                        content_h,
+                    ));
                 } else {
                     engine.set_visible(false);
                 }
@@ -2177,11 +2182,15 @@ fn apply_rounded_corners(window: &Window, radius: u32) {
             };
             if GetWindowRect(hwnd, &mut rect) != 0 {
                 let d = (radius * 2) as i32;
+                // NOTE: region coords are window-relative — GetWindowRect
+                // gives SCREEN coords, so subtract the window origin.
+                // (Passing screen coords shifted the region by the window's
+                // screen position, clipping the top chrome away entirely.)
                 let region = CreateRoundRectRgn(
-                    rect.left,
-                    rect.top,
-                    rect.right + 1,
-                    rect.bottom + 1,
+                    0,
+                    0,
+                    rect.right - rect.left + 1,
+                    rect.bottom - rect.top + 1,
                     d,
                     d,
                 );
@@ -2211,10 +2220,10 @@ fn apply_rounded_corners(window: &Window, radius: u32) {
         if GetWindowRect(hwnd, &mut rect) != 0 {
             let d = (radius * 2).max(2) as i32;
             let region = CreateRoundRectRgn(
-                rect.left,
-                rect.top,
-                rect.right + 1,
-                rect.bottom + 1,
+                0,
+                0,
+                rect.right - rect.left + 1,
+                rect.bottom - rect.top + 1,
                 d,
                 d,
             );
