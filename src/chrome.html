@@ -11,8 +11,9 @@
     --md-ease:cubic-bezier(.2,0,0,1);--md-ease-out:cubic-bezier(.16,1,.3,1);
     --md-jelly:cubic-bezier(.34,1.8,.64,1);--md-spring:cubic-bezier(.22,1.6,.36,1);
     --tab-radius:16px;--radius-panel:22px;--fs:14px;
-    --blur-strip:26px;--blur-panel:34px;--blur-addr:14px;
-    --glass-strip:rgba(24,25,29,.62);--glass-panel:rgba(28,29,34,.66);--glass-tab:rgba(70,73,80,.72);
+    --blur-strip:26px;--blur-panel:34px;--blur-addr:14px;--blur-tab:22px;
+    --glass-strip:rgba(24,25,29,.62);--glass-panel:rgba(28,29,34,.66);--glass-tab:rgba(70,73,80,.60);
+    --glass-tab-idle:rgba(56,58,64,.36);--glass-tab-hover:rgba(70,73,80,.48);
     --accent-soft:rgba(168,199,250,.16);--accent-faint:rgba(168,199,250,.25);--focus-ring:rgba(168,199,250,.55);
     --glow1:rgba(66,133,244,.50);--glow2:rgba(168,199,250,.34);--glow3:rgba(171,71,188,.40);
     --glow4:rgba(0,150,136,.30);--glow5:rgba(255,82,82,.16)}
@@ -130,6 +131,30 @@
   .item .ur{color:var(--md-on-variant);max-width:45%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:12.5px}
   .empty{color:var(--md-on-variant);font-size:13px;padding:8px}
 
+  /* downloads view (Chrome-style popup: header, icon rows, footer) */
+  .dl-head{display:flex;align-items:center;justify-content:space-between;padding:6px 6px 10px 12px}
+  .dl-title{font-size:15px;font-weight:600;color:var(--md-on-surface)}
+  .dl-close{width:30px;height:30px;flex:0 0 auto;border:none;border-radius:50%;background:transparent;
+    color:var(--md-on-variant);cursor:pointer;display:flex;align-items:center;justify-content:center;padding:0;
+    transition:background .2s var(--md-ease),color .2s var(--md-ease),transform .15s var(--md-ease)}
+  .dl-close:hover{background:rgba(255,255,255,.10);color:var(--md-on-surface)}
+  .dl-close:active{transform:scale(.88)}
+  .dl-close svg{width:16px;height:16px;fill:currentColor}
+  .item.dl{align-items:flex-start;padding:10px 12px}
+  .dl-ico{flex:0 0 auto;width:34px;height:34px;border-radius:9px;background:rgba(255,255,255,.08);
+    box-shadow:inset 0 0 0 1px rgba(255,255,255,.08);display:flex;align-items:center;justify-content:center;color:var(--md-on-variant)}
+  .dl-ico svg{width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+  .dl-main{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+  .dl-name{font-size:13px;color:var(--md-on-surface);line-height:1.35;overflow-wrap:anywhere}
+  .dl-sub{font-size:12px;color:var(--md-on-variant)}
+  .dl-sep{height:1px;background:rgba(255,255,255,.10);margin:8px 12px 2px}
+  .dl-foot{display:flex;align-items:center;justify-content:space-between;padding:10px 12px 6px;cursor:pointer;
+    border-radius:12px;font-size:13px;color:var(--md-on-surface);transition:background .2s var(--md-ease)}
+  .dl-foot:hover{background:rgba(255,255,255,.09)}
+  .dl-foot:active{background:var(--accent-soft)}
+  .dl-foot .ext{color:var(--md-on-variant);display:flex}
+  .dl-foot .ext svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+
   #dl{position:relative}
   .badge{position:absolute;top:1px;right:1px;min-width:15px;height:15px;padding:0 4px;border-radius:8px;
     background:var(--md-primary);color:var(--md-on-primary);font-size:10px;font-weight:700;line-height:15px;text-align:center;display:none}
@@ -165,12 +190,21 @@
     backdrop-filter:blur(var(--blur-strip)) saturate(1.7);-webkit-backdrop-filter:blur(var(--blur-strip)) saturate(1.7);
     border-bottom:1px solid rgba(255,255,255,.10);
     box-shadow:inset 0 1px 0 rgba(255,255,255,.14),0 1px 0 rgba(0,0,0,.25)}
-  .tab{border:1px solid transparent}
-  .tab:hover{background:rgba(255,255,255,.09)}
+  /* every tab is frosted glass: translucent fill + its own backdrop blur,
+     so inactive, hovered and active tabs all show transparency + blur */
+  .tab{
+    background:linear-gradient(180deg,rgba(255,255,255,.08),rgba(255,255,255,.02)),var(--glass-tab-idle);
+    border:1px solid rgba(255,255,255,.08);
+    backdrop-filter:blur(var(--blur-tab)) saturate(1.6);-webkit-backdrop-filter:blur(var(--blur-tab)) saturate(1.6);
+    box-shadow:inset 0 1px 0 rgba(255,255,255,.10)}
+  .tab:hover{
+    background:linear-gradient(180deg,rgba(255,255,255,.13),rgba(255,255,255,.05)),var(--glass-tab-hover);
+    border-color:rgba(255,255,255,.14)}
   .tab.active{
     background:linear-gradient(180deg,rgba(255,255,255,.18),rgba(255,255,255,.07)),var(--glass-tab);
     border-color:rgba(255,255,255,.16);
     box-shadow:inset 0 1px 0 rgba(255,255,255,.22),inset 0 -1px 0 rgba(0,0,0,.18),0 6px 18px rgba(0,0,0,.38)}
+  .tab .fav{background:rgba(255,255,255,.10);box-shadow:inset 0 0 0 1px rgba(255,255,255,.08)}
   .tab .x:hover{background:rgba(255,255,255,.18)}
   .btn:hover:not(:disabled){background:rgba(255,255,255,.10);box-shadow:inset 0 1px 0 rgba(255,255,255,.16)}
   .cap:hover{background:rgba(255,255,255,.10)}
@@ -352,6 +386,63 @@
   function send(o){ if(window.ipc){ window.ipc.postMessage(JSON.stringify(o)); } }
   function el(tag, cls, text){ var e=document.createElement(tag); if(cls)e.className=cls;
     if(text!==undefined)e.textContent=text; return e; }
+  /* downloads panel helpers: filename, human size, relative time, file-type icon */
+  var SVG_EXT = '<svg viewBox="0 0 24 24"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><path d="M15 3h6v6"/><path d="M10 14 21 3"/></svg>';
+  function dlName(it){
+    var p=(it&&it.path)||'';
+    if(p){
+      var seg=p.split(/[\\/]/);
+      for(var i=seg.length-1;i>=0;i--) if(seg[i]) return seg[i];
+    }
+    var u=((it&&it.url)||'').split(/[?#]/)[0], parts=u.split('/'), last='';
+    for(var j=parts.length-1;j>=0;j--) if(parts[j]){ last=parts[j]; break; }
+    if(last){ try{ last=decodeURIComponent(last); }catch(e){} return last; }
+    return 'download';
+  }
+  function dlSize(n){
+    n=+n||0; if(!n) return '';
+    var units=['B','KB','MB','GB','TB'], i=0, v=n;
+    while(v>=1024 && i<units.length-1){ v/=1024; i++; }
+    if(i===0) return v+' B';
+    var s = v>=100 ? String(Math.round(v)) : String(Math.round(v*10)/10);
+    return s+' '+units[i];
+  }
+  function dlWhen(t){
+    if(!t) return 'Done';
+    var diff=Math.floor(Date.now()/1000)-(+t||0);
+    if(diff<0) diff=0;
+    if(diff<60) return 'Done';
+    function ago(num, unit){ return num+' '+unit+(num===1?'':'s')+' ago'; }
+    if(diff<3600) return ago(Math.floor(diff/60),'min');
+    if(diff<86400) return ago(Math.floor(diff/3600),'hour');
+    return ago(Math.floor(diff/86400),'day');
+  }
+  function dlSub(it){
+    var st=(it&&it.status)||'';
+    if(st==='downloading') return 'Downloading…';
+    if(st==='failed') return 'Failed';
+    var parts=[], s=dlSize(it&&it.size);
+    if(s) parts.push(s);
+    parts.push(dlWhen(it&&it.time));
+    return parts.join(' • ');
+  }
+  function dlIcon(it){
+    var name=dlName(it).toLowerCase(), dot=name.lastIndexOf('.');
+    var ext=dot>=0 ? name.slice(dot+1) : '';
+    function wrap(inner){ return '<svg viewBox="0 0 24 24">'+inner+'</svg>'; }
+    var DOC='<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/>';
+    if(['zip','rar','7z','tar','gz','bz2','xz'].indexOf(ext)>=0)
+      return wrap('<path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>');
+    if(['png','jpg','jpeg','gif','webp','svg','bmp','ico','avif'].indexOf(ext)>=0)
+      return wrap('<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/>');
+    if(['mp3','wav','flac','ogg','m4a'].indexOf(ext)>=0)
+      return wrap('<path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>');
+    if(['mp4','mov','mkv','webm','avi'].indexOf(ext)>=0)
+      return wrap('<rect x="2" y="5" width="14" height="14" rx="2"/><path d="M16 10l6-3v10l-6-3"/>');
+    if(['exe','msi','appx','apk'].indexOf(ext)>=0)
+      return wrap('<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18"/><path d="M7 6h.01"/>');
+    return wrap(DOC);
+  }
   /* ==== Customize engine (0.4.0): theme state, presets, apply/send ==== */
   var themeSig = '', curTheme = null, themeSendTimer = null;
   var THEME_FONTS = ['Segoe UI','Arial','Verdana','Georgia','Tahoma','Consolas'];
@@ -420,7 +511,9 @@
     set('--md-outline-var', rgbCss(mixRgb(t.surface,onHex,0.25)));
     set('--glass-strip', rgbaStr(mixRgb(t.surface,onHex,0.06), Math.max(0.05,ga-0.16)));
     set('--glass-panel', rgbaStr(mixRgb(t.surface,onHex,0.08), Math.max(0.05,ga-0.12)));
-    set('--glass-tab', rgbaStr(mixRgb(t.surface,onHex,0.28), Math.min(1,ga+0.02)));
+    set('--glass-tab', rgbaStr(mixRgb(t.surface,onHex,0.28), Math.max(0.12,ga-0.18)));
+    set('--glass-tab-idle', rgbaStr(mixRgb(t.surface,onHex,0.14), Math.max(0.05,ga-0.42)));
+    set('--glass-tab-hover', rgbaStr(mixRgb(t.surface,onHex,0.20), Math.max(0.08,ga-0.28)));
     set('--accent-soft', rgbaStr(hexToRgb(t.accent),0.16));
     set('--accent-faint', rgbaStr(hexToRgb(t.accent),0.25));
     set('--focus-ring', rgbaStr(hexToRgb(t.accent),0.55));
@@ -430,7 +523,7 @@
     set('--glow4', rgbaStr(mixRgb(t.accent,'#009688',0.35),0.30));
     set('--glow5', rgbaStr(mixRgb(t.accent,'#ff5252',0.25),0.16));
     var gb = t.glass_blur;
-    set('--blur-strip', (gb+8)+'px'); set('--blur-panel', (gb+16)+'px'); set('--blur-addr', Math.max(0,gb-4)+'px');
+    set('--blur-strip', (gb+8)+'px'); set('--blur-panel', (gb+16)+'px'); set('--blur-addr', Math.max(0,gb-4)+'px'); set('--blur-tab', (gb+4)+'px');
     set('--radius-panel', t.radius+'px');
     set('--tab-radius', t.tab_style==='pill' ? '999px' : t.tab_style==='flat' ? '4px' : t.tab_radius+'px');
     set('--fs', t.font_size+'px');
@@ -730,6 +823,7 @@
     }
     var items=[], titles={bookmarks:'Bookmarks', history:'History', downloads:'Downloads', menu:'Menu', customize:'Customize appearance'};
     title.textContent=titles[panelKind]||'';
+    title.style.display=(panelKind==='downloads')?'none':'';
     if(panelKind==='menu'){
       var miIdx=0;
       function mi(label, sub, fn, keep, checked){
@@ -879,18 +973,48 @@
       panelFresh=false;
       return;
     }
+    if(panelKind==='downloads'){
+      items=state.downloads||[];
+      var head=el('div','dl-head');
+      head.appendChild(el('span','dl-title','Recent downloads'));
+      var x=el('button','dl-close');
+      x.innerHTML=SVG_X; x.title='Close';
+      x.onclick=function(){ closePanel(); };
+      head.appendChild(x);
+      list.appendChild(head);
+      if(!items.length){
+        list.appendChild(el('div', panelFresh?'empty enter':'empty','Nothing here yet'));
+      } else {
+        items.forEach(function(it, idx){
+          var row=el('div', (panelFresh ? 'item enter' : 'item') + ' dl');
+          if(panelFresh) row.style.animationDelay=(Math.min(idx,12)*30)+'ms';
+          var ico=el('span','dl-ico'); ico.innerHTML=dlIcon(it); row.appendChild(ico);
+          var main=el('span','dl-main');
+          main.appendChild(el('span','dl-name', dlName(it)));
+          main.appendChild(el('span','dl-sub', dlSub(it)));
+          row.appendChild(main);
+          row.title=it.path||it.url||'';
+          row.onclick=function(){ if(it.path) send({type:'open_file', path:it.path}); };
+          list.appendChild(row);
+        });
+        list.appendChild(el('div','dl-sep'));
+        var foot=el('div','dl-foot');
+        foot.appendChild(el('span','','All downloads'));
+        var ext=el('span','ext'); ext.innerHTML=SVG_EXT; foot.appendChild(ext);
+        foot.title='Open downloads folder';
+        foot.onclick=function(){ send({type:'open_downloads_folder'}); };
+        list.appendChild(foot);
+      }
+      panelFresh=false;
+      return;
+    }
     if(panelKind==='bookmarks') items=state.bookmarks;
     if(panelKind==='history') items=state.history;
-    if(panelKind==='downloads') items=state.downloads;
     if(!items.length){ list.appendChild(el('div', panelFresh?'empty enter':'empty','Nothing here yet')); panelFresh=false; return; }
     items.forEach(function(it, idx){
       var row=el('div', panelFresh ? 'item enter' : 'item');
       if(panelFresh) row.style.animationDelay=(Math.min(idx,12)*30)+'ms';
-      if(panelKind==='downloads'){
-        row.appendChild(el('span','ti', (it.path||it.url||'') + ' — ' + (it.status||'')));
-        row.title=it.url||'';
-        row.onclick=function(){ if(it.path) send({type:'open_file', path:it.path}); };
-      } else {
+      {
         row.appendChild(el('span','ti', it.title||it.url));
         row.appendChild(el('span','ur', it.url));
         row.title=it.url||'';

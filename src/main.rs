@@ -126,7 +126,7 @@ fn with_ram_tuned_args<'a>(builder: WebViewBuilder<'a>, lang: &str) -> WebViewBu
         if lang.is_empty() {
             builder.with_additional_browser_args(BROWSER_ARGS)
         } else {
-            builder.with_additional_browser_args(&format!("{BROWSER_ARGS} --lang={lang}"))
+            builder.with_additional_browser_args(format!("{BROWSER_ARGS} --lang={lang}"))
         }
     }
     #[cfg(not(windows))]
@@ -307,6 +307,12 @@ struct DownloadItem {
     url: String,
     path: String,
     status: String, // "downloading" | "completed" | "failed"
+    /// File size in bytes (filled in on completion).
+    #[serde(default)]
+    size: u64,
+    /// Completion/start time, seconds since the Unix epoch.
+    #[serde(default)]
+    time: u64,
 }
 
 /// Session for restore after restart: URL/title of open tabs
@@ -505,9 +511,9 @@ fn downloads_dir() -> PathBuf {
     dir
 }
 
-fn load_json<T: for<'de> Deserialize<'de>>(path: &Path) -> T
+fn load_json<T>(path: &Path) -> T
 where
-    T: Default,
+    T: for<'de> Deserialize<'de> + Default,
 {
     std::fs::read_to_string(path)
         .ok()
@@ -660,17 +666,50 @@ fn sanitize_file_name(name: &str) -> String {
     if trimmed.is_empty() { "download".into() } else { trimmed.into() }
 }
 
+/// Seconds since the Unix epoch (0 if the clock is before it).
+fn now_epoch() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// Percent-decode a URL path segment (%XX sequences; '+' stays literal).
+fn percent_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hex = |b: u8| -> Option<u8> {
+                match b {
+                    b'0'..=b'9' => Some(b - b'0'),
+                    b'a'..=b'f' => Some(b - b'a' + 10),
+                    b'A'..=b'F' => Some(b - b'A' + 10),
+                    _ => None,
+                }
+            };
+            if let (Some(hi), Some(lo)) = (hex(bytes[i + 1]), hex(bytes[i + 2])) {
+                out.push((hi << 4) | lo);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 fn unique_download_path(dir: &Path, url: &str) -> PathBuf {
     let last = url
         .split(['?', '#'])
         .next().unwrap_or(url)
         .rsplit('/')
-        .next().unwrap_or("download");
-    let decoded = last.replace("%20", " ");
-    let mut name = sanitize_file_name(&decoded);
-    if !name.contains('.') {
-        name.push_str(".bin");
-    }
+        .next()
+        .unwrap_or("download");
+    let decoded = percent_decode(last);
+    let name = sanitize_file_name(&decoded);
     let mut candidate = dir.join(&name);
     if !candidate.exists() {
         return candidate;
@@ -738,7 +777,7 @@ fn check_latest_release() -> Result<Option<(String, String)>, ()> {
         return Ok(None);
     }
     let assets = v.get("assets").and_then(Value::as_array).ok_or(())?;
-    fn url_of<'a>(a: &'a Value) -> Option<&'a str> {
+    fn url_of(a: &Value) -> Option<&str> {
         a.get("browser_download_url").and_then(Value::as_str)
     }
     // Prefer the setup installer, fall back to any .exe asset.
@@ -930,7 +969,7 @@ impl App {
 
     /// Schedule a state push ~one frame later. Bursts of events (navigation
     /// + title + load + downloads all firing together) collapse into a
-    /// single full-state JSON build + script evaluation instead of many.
+    ///   single full-state JSON build + script evaluation instead of many.
     fn push_state(&mut self) {
         if self.state_pending {
             return;
@@ -1064,13 +1103,11 @@ impl App {
                 }
             }
         }
-        if let Some(id) = self.active_id {
-            if let Some(t) = self.tabs.iter().find(|t| t.id == id) {
-                if let Some(e) = &t.engine {
+        if let Some(id) = self.active_id
+            && let Some(t) = self.tabs.iter().find(|t| t.id == id)
+                && let Some(e) = &t.engine {
                     e.reload();
                 }
-            }
-        }
         self.push_state();
     }
 
@@ -1347,11 +1384,10 @@ impl App {
             }
         }
         self.apply_layout();
-        if let Some(t) = self.active_tab() {
-            if let Some(e) = &t.engine {
+        if let Some(t) = self.active_tab()
+            && let Some(e) = &t.engine {
                 e.focus();
             }
-        }
         self.touch_tab(id);
         self.enforce_live_limit();
         self.save_session();
@@ -1393,8 +1429,8 @@ impl App {
         let was_active = self.active_id == Some(id);
         let idx = self.tabs.iter().position(|t| t.id == id).unwrap();
         // Closed-tab stack for Ctrl+Shift+T (skip NTP/empty).
-        if let Some(t) = self.tabs.get(idx) {
-            if !t.url.is_empty() && t.url != NTP_URL && t.url.starts_with("http") {
+        if let Some(t) = self.tabs.get(idx)
+            && !t.url.is_empty() && t.url != NTP_URL && t.url.starts_with("http") {
                 self.closed_tabs.push(Entry {
                     url: t.url.clone(),
                     title: t.title.clone(),
@@ -1404,7 +1440,6 @@ impl App {
                     self.closed_tabs.remove(0);
                 }
             }
-        }
         self.tabs.remove(idx); // only place where the WebView is destroyed
         if self.tabs.is_empty() {
             // Closing the last tab = quit the app (as in Chrome).
@@ -1528,11 +1563,10 @@ impl App {
         }
     }
     fn run_find(&mut self, q: &str, dir: i32) {
-        if let Some(e) = self.active_tab().and_then(|t| t.engine.as_ref()) {
-            if let Ok(qj) = serde_json::to_string(q) {
+        if let Some(e) = self.active_tab().and_then(|t| t.engine.as_ref())
+            && let Ok(qj) = serde_json::to_string(q) {
                 let _ = e.0.evaluate_script(&format!("window.__kikyaFind && window.__kikyaFind({qj},{dir});"));
             }
-        }
     }
     fn reopen_closed(&mut self) {
         if let Some(e) = self.closed_tabs.pop() {
@@ -1685,6 +1719,14 @@ impl App {
                         .spawn();
                 }
             }
+            Some("open_downloads_folder") => {
+                #[cfg(windows)]
+                {
+                    let _ = std::process::Command::new("explorer")
+                        .arg(&self.down_dir)
+                        .spawn();
+                }
+            }
             Some("back") => {
                 if let Some(e) = self.active_tab().and_then(|t| t.engine.as_ref()) { e.back(); }
             }
@@ -1692,21 +1734,19 @@ impl App {
                 if let Some(e) = self.active_tab().and_then(|t| t.engine.as_ref()) { e.forward(); }
             }
             Some("reload") => {
-                if let Some(t) = self.active_tab() {
-                    if let Some(e) = &t.engine { e.reload(); }
-                }
+                if let Some(t) = self.active_tab()
+                    && let Some(e) = &t.engine { e.reload(); }
             }
             Some("stop") => {
                 if let Some(e) = self.active_tab().and_then(|t| t.engine.as_ref()) { e.stop(); }
-                if let Some(id) = self.active_id {
-                    if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
+                if let Some(id) = self.active_id
+                    && let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
                         tab.loading = false;
                     }
-                }
                 self.push_state();
             }
             Some("new_tab") => {
-                let url = v.get("url").and_then(Value::as_str).map(|s| normalize_url(s));
+                let url = v.get("url").and_then(Value::as_str).map(normalize_url);
                 self.create_tab(url);
             }
             Some("close_tab") => {
@@ -1820,16 +1860,27 @@ impl App {
                     .iter()
                     .rposition(|d| d.url == url && d.status == "downloading")
             });
+        let final_path = path.unwrap_or_default();
+        let size = if final_path.is_empty() {
+            0
+        } else {
+            std::fs::metadata(&final_path).map(|m| m.len()).unwrap_or(0)
+        };
+        let now = now_epoch();
         if let Some(item) = idx.and_then(|i| self.downloads.get_mut(i)) {
             item.status = status.into();
-            if let Some(p) = path {
-                item.path = p;
+            if !final_path.is_empty() {
+                item.path = final_path;
             }
+            item.size = size;
+            item.time = now;
         } else {
             self.downloads.push(DownloadItem {
                 url: url.into(),
-                path: path.unwrap_or_default(),
+                path: final_path,
                 status: status.into(),
+                size,
+                time: now,
             });
         }
         self.push_state();
@@ -1996,11 +2047,10 @@ impl ApplicationHandler<AppEvent> for App {
                     tab.title = title.clone();
                     url = tab.url.clone();
                 }
-                if !url.is_empty() {
-                    if let Some(h) = self.history.iter_mut().find(|e| e.url == url) {
+                if !url.is_empty()
+                    && let Some(h) = self.history.iter_mut().find(|e| e.url == url) {
                         h.title = title;
                     }
-                }
                 self.push_state();
             }
             AppEvent::PageLoad(id, started) => {
@@ -2028,7 +2078,13 @@ impl ApplicationHandler<AppEvent> for App {
                 self.create_tab(Some(normalize_url(&url)));
             }
             AppEvent::DownloadStarted(url, path) => {
-                self.downloads.push(DownloadItem { url, path, status: "downloading".into() });
+                self.downloads.push(DownloadItem {
+                    url,
+                    path,
+                    status: "downloading".into(),
+                    size: 0,
+                    time: now_epoch(),
+                });
                 self.push_state();
             }
             AppEvent::DownloadCompleted(url, path, ok) => {
@@ -2126,6 +2182,7 @@ unsafe extern "system" {
 }
 
 #[cfg(windows)]
+#[allow(clippy::upper_case_acronyms)] // mirrors Win32 POINT
 #[repr(C)]
 struct POINT {
     x: i32,
@@ -2133,6 +2190,7 @@ struct POINT {
 }
 
 #[cfg(windows)]
+#[allow(clippy::upper_case_acronyms)] // mirrors Win32 RECT
 #[repr(C)]
 struct RECT {
     left: i32,
@@ -2393,14 +2451,13 @@ fn start_native_resize(window: &Window, dir: &str) {
             "SouthEast" => 17,
             _ => 12,
         };
-        if let Ok(handle) = window.window_handle() {
-            if let RawWindowHandle::Win32(win32) = handle.as_raw() {
+        if let Ok(handle) = window.window_handle()
+            && let RawWindowHandle::Win32(win32) = handle.as_raw() {
                 let hwnd = win32.hwnd.get() as *mut c_void;
                 ReleaseCapture();
                 // WM_SYSCOMMAND=0x0112, SC_SIZE=0xF000
                 SendMessageW(hwnd, 0x0112, 0xF000 | ht, 0);
             }
-        }
     }
     #[cfg(not(windows))]
     let _ = (window, dir);
@@ -2533,5 +2590,11 @@ mod tests {
         let _ = std::fs::create_dir_all(&dir);
         let p = unique_download_path(&dir, "https://x.test/a/rep ort.zip?dl=1");
         assert_eq!(p.file_name().unwrap().to_string_lossy(), "rep ort.zip");
+        // Extensionless URL: no ".bin" is appended any more.
+        let p = unique_download_path(&dir, "https://x.test/get?id=42");
+        assert_eq!(p.file_name().unwrap().to_string_lossy(), "get");
+        // Percent-encoded names are decoded.
+        let p = unique_download_path(&dir, "https://x.test/a/my%20file%20(1).pdf");
+        assert_eq!(p.file_name().unwrap().to_string_lossy(), "my file (1).pdf");
     }
 }
