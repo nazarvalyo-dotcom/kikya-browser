@@ -8,6 +8,12 @@ on:
     tags: ["v*"]
   workflow_dispatch:
 
+# Creating the release and uploading assets needs write access; the
+# default GITHUB_TOKEN permissions for this repo are read-only
+# (without this the attach step fails with HTTP 403).
+permissions:
+  contents: write
+
 jobs:
   windows:
     name: Windows build
@@ -65,6 +71,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="${GITHUB_REF_NAME}"
-          # release may already exist (created by the Windows job)
-          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "Kikya Browser $TAG" --generate-notes
+          # release may already exist (created by the Windows job); the
+          # `|| true` also covers both jobs racing to create it.
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "Kikya Browser $TAG" --generate-notes || true
           gh release upload "$TAG" KikyaBrowser-*-linux-x86_64.tar.gz --clobber
