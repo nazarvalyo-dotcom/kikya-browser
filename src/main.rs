@@ -52,7 +52,7 @@ use wry::{
 };
 
 const CHROME_H: u32 = 96;
-const CHROME_H_POPUP: u32 = 480;
+const CHROME_H_POPUP: u32 = 560; /* panel popup overlays below the 96px toolbar */
 const CHROME_H_FIND: u32 = 144;
 const DEFAULT_W: u32 = 1300;
 const DEFAULT_H: u32 = 850;
