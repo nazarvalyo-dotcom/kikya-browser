@@ -1,28 +1,30 @@
 # Kikya Browser
 
-A real desktop browser written in Rust: a custom shell over Chromium via **WebView2** (Microsoft Edge's engine, shipped with Windows 11), driven by [wry](https://github.com/tauri-apps/wry) + [winit](https://github.com/rust-windowing/winit).
+A real desktop browser written in Rust: a custom shell driven by [wry](https://github.com/tauri-apps/wry) + [winit](https://github.com/rust-windowing/winit), over the OS web engine — **WebView2** (Blink) on Windows, **WebKitGTK** on Linux, WKWebView on macOS. One codebase, two desktop builds (Windows + Linux); Android is the planned third target (see [Platforms](docs/PLATFORMS.md)).
 
 It has a minimal Chrome-like UI written in HTML/CSS/JS (`src/chrome.html`, Material 3 style with blur and smooth animations), multi-tab browsing, and a New Tab page.
 
-> **Honest positioning:** this is not a rewrite of Chromium/Blink. The rendering engine is still Microsoft's WebView2 (Blink). What is ours: the browser shell — window, tabs, address bar, bookmarks, history, downloads, zoom, find-in-page — plus small WebView2 tuning flags that lower memory use. If you fork Blink, you lose the embeddable WebView2. If you use WebView2, you get a working browser today, but with its limits. That trade-off is deliberate (see [Why not Servo](#why-not-servo)).
+> **Honest positioning:** this is not a rewrite of Blink/WebKit. The rendering engine is the OS's embedded webview. What is ours: the browser shell — window, tabs, address bar, bookmarks, history, downloads, zoom, find-in-page — plus small engine tuning that lowers memory use. If you fork Blink, you lose the embeddable webview. If you embed the OS webview, you get a working browser today, but with its limits. That trade-off is deliberate (see [Why not Servo](#why-not-servo)).
 
 ## Run
 
+Windows:
+
 ```powershell
 cargo run
-```
-
-Open a specific URL:
-
-```powershell
 cargo run -- https://example.com
+cargo build --release   # -> target\release\chromium-rust.exe (GUI subsystem, no console)
 ```
 
-Release build (GUI subsystem, no console window):
+Linux (needs the WebKitGTK 4.1 dev libraries, e.g. on Debian/Ubuntu:
+`sudo apt install libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev librsvg2-dev pkg-config`):
 
-```powershell
-cargo build --release
-# -> target\release\chromium-rust.exe
+```bash
+cargo run
+cargo run -- https://example.com
+cargo build --release   # -> target/release/chromium-rust
+# or build the portable release tarball (binary + .desktop + icon + installer):
+./packaging/linux/build-tarball.sh
 ```
 
 If no URL is given, a **New Tab page** opens (search box + quick-access tiles from bookmarks/history). The **Home** button (`Ctrl+H`) goes to google.com.
@@ -32,12 +34,12 @@ If no URL is given, a **New Tab page** opens (search box + quick-access tiles fr
 | Chromium component | Here |
 | --- | --- |
 | Browser process (UI, tabs) | Rust process (`src/main.rs`, winit) |
-| Renderer (Blink) | WebView2 content webviews (one per tab) |
-| V8 | WebView2's built-in JS engine |
+| Renderer | OS webview via wry, one per tab: WebView2 (Blink) on Windows, WebKitGTK on Linux |
+| JS engine | The embedded engine's (V8 on Windows, JavaScriptCore on Linux) |
 | Browser UI (Chrome UI) | A separate WebView hosting `src/chrome.html` |
 | Navigation / IPC | JSON messages: `window.ipc.postMessage` → `EventLoopProxy<AppEvent>` in Rust |
-| Profile / cookies | Shared `wry::WebContext`, storage in `%LOCALAPPDATA%\chromium-rust\webview2` |
-| Download manager | `with_download_started_handler` / `with_download_completed_handler`, writes to `%USERPROFILE%\Downloads` |
+| Profile / cookies | Shared `wry::WebContext`; Windows `%LOCALAPPDATA%\chromium-rust\webview2`, Linux `$XDG_DATA_HOME/kikya-browser/webkitgtk` |
+| Download manager | `with_download_started_handler` / `with_download_completed_handler`; Windows `%USERPROFILE%\Downloads`, Linux `$XDG_DOWNLOAD_DIR` or `~/Downloads` |
 | Zoom | wry `WebView::zoom` per tab, restored from saved session |
 
 Notes:
@@ -45,18 +47,19 @@ Notes:
 - Inactive tabs are **frozen, not destroyed**: their WebView stays alive but hidden (`set_visible(false)`), so scroll position, forms and page state survive a tab switch. Only the active tab's WebView occupies the content area.
 - On startup, saved tabs are restored **lazily**: only the active tab mounts its WebView immediately; the rest mount on first activation, so a restored session doesn't spike memory.
 - The chrome UI lives in its own WebView above the content one. Rust pushes state to it with `window.__rustSetState({...})`.
-- The `BrowserEngine` trait (`load`, `reload`, `back`, `forward`, `set_zoom`, bounds, visibility, focus) is the seam where another engine could plug in later.
-- Stopping a page load uses JS `window.stop()` injected into the page, since wry/WebView2 exposes no native stop API.
+- The `BrowserEngine` trait (`load`, `reload`, `back`, `forward`, `set_zoom`, bounds, visibility, focus) is the seam where another engine could plug in later (Android WebView is the intended third backend — see [docs/PLATFORMS.md](docs/PLATFORMS.md)).
+- Stopping a page load uses JS `window.stop()` injected into the page, since wry exposes no native stop API on these backends.
+- Windows gets the frameless window with custom caption buttons (DWM acrylic + rounded corners); Linux/macOS use native window decorations, and the chrome UI hides its caption buttons there. All Win32-only code is `#[cfg(windows)]`-gated at the bottom of `src/main.rs`.
 
 ## Why not Servo?
 
-Servo is impressive, but for a Windows desktop browser today:
+Servo is impressive, but for a desktop browser today:
 
 - It builds via `mach`, not as an embeddable Cargo crate — there is no stable "drop-in renderer" API.
 - Windows builds need a heavy, sometimes flaky toolchain setup.
 - Web compatibility is still far behind Blink: most real sites won't render correctly.
 
-WebView2 ships with Windows 11 and renders the modern web correctly today. Servo would be a research project, not a usable browser.
+The OS webviews (WebView2 on Windows, WebKitGTK on Linux) ship with the OS and render the modern web correctly today. Servo would be a research project, not a usable browser.
 
 ## What works
 
@@ -68,15 +71,15 @@ WebView2 ships with Windows 11 and renders the modern web correctly today. Servo
 6. **New Tab page** — search box + quick-access tiles (bookmarks, else history) with favicons and a letter fallback.
 7. **"Sign in with Google"** — pages get a regular desktop Chrome user-agent, so Google doesn't reject the embedded WebView as "insecure".
 8. **Bookmarks & history panels** — bookmark the current page with the star (locked while on insecure http pages), browse history from the toolbar; stored as JSON in the profile.
-9. **Downloads panel** — downloads go to `%USERPROFILE%\Downloads`, with a progress queue, completion state and a toolbar badge.
+9. **Downloads panel** — downloads go to your Downloads folder (`%USERPROFILE%\Downloads` on Windows, XDG Downloads on Linux), with a progress queue, completion state and a toolbar badge.
 10. **⋮ menu** — zoom controls, Bookmarks / History / Downloads, and update status ("Check for updates" / "Update to vX.Y.Z" with one-click install).
 11. **Zoom per tab** — `Ctrl+=` / `Ctrl+-` / `Ctrl+0`, or `Ctrl` + mouse wheel; the level sticks to the tab and is saved with the session.
 12. **Find in page** — `Ctrl+F`, `Enter` / `Shift+Enter`, live match count, `Esc` closes.
 13. **Favicons** — fetched via `google.com/s2/favicons`; a spinner shows while loading, a letter tile otherwise.
-14. **Real JS/HTML** — actual Blink renderer: forms, videos, WebGL, etc. all work.
-15. **Persistent cookies/storage** — shared WebView2 profile between the chrome UI and all tabs.
+14. **Real JS/HTML** — actual OS webview renderer: forms, videos, WebGL, etc. all work.
+15. **Persistent cookies/storage** — shared webview profile between the chrome UI and all tabs.
 16. **Session restore** — tabs (and zoom) are saved and restored on restart; NTP/`data:` tabs are never saved.
-17. **GPU acceleration** — WebView2 hardware rendering.
+17. **GPU acceleration** — hardware rendering by the embedded engine.
 18. **Material 3 UI** — translucent blurred surfaces, emphasized easing, smooth animations (respects `prefers-reduced-motion`).
 
 ### Hotkeys
@@ -99,7 +102,7 @@ WebView2 ships with Windows 11 and renders the modern web correctly today. Servo
 Goal: as light as possible without breaking the web.
 
 - **Freeze/thaw + lazy restore** (above): only the active tab renders; restored tabs cost nothing until opened.
-- **WebView2 tuning flags** (`with_additional_browser_args`): disables Translate, MediaRouter, SmartScreen UI, background networking, component update, breakpad, field-trial config, sync, default apps, extensions; small disk/media caches (8 MB); caps the JS heap (`--max-old-space-size=512`); limits renderer processes (`--renderer-process-limit=3`); trims pings, device discovery, print preview and speech API. Deliberately non-aggressive: tabs are frozen, never unloaded or muted.
+- **WebView2 tuning flags** (`with_additional_browser_args`, Windows only — WebKitGTK has no equivalent flag surface): disables Translate, MediaRouter, SmartScreen UI, background networking, component update, breakpad, field-trial config, sync, default apps, extensions; small disk/media caches (8 MB); caps the JS heap (`--max-old-space-size=512`); limits renderer processes (`--renderer-process-limit=3`); trims pings, device discovery, print preview and speech API. Deliberately non-aggressive: tabs are frozen, never unloaded or muted.
 - **Release profile**: `opt-level=3`, LTO, `codegen-units=1`, stripped binary.
 
 Honest floor: WebView2 still spawns its own browser/renderer/GPU/network processes — that fixed cost is inside Edge's runtime and can't be removed from Rust. Expect roughly 250–300 MB total for one tab, growing moderately per additional tab. Measurements (private bytes, summed over the process tree):
@@ -117,21 +120,29 @@ Startup comparison (cold, first frame): Kikya ≈ 474 ms vs Chrome 158 ≈ 758 m
 
 ## Tests
 
-```powershell
-cargo test
+```bash
+cargo test   # Windows (PowerShell) or Linux — same command
 ```
 
 6 unit tests: address-bar normalization (empty → home, phrase → search, host → https, scheme/localhost kept), download filename sanitizing/uniqueness, and version comparison for the updater.
 
 ## Honest limitations
 
-- **Shell, not a Blink rewrite.** The renderer is WebView2 (Edge). There is no custom layout/paint engine.
+- **Shell, not a Blink rewrite.** The renderer is the OS webview — WebView2 (Edge) on Windows, WebKitGTK on Linux. There is no custom layout/paint engine.
 - **Lazy-restored tabs reload.** Tabs that were never mounted in this session load fresh on first activation (scroll/forms/history position are lost for those); mounted tabs keep state via freeze/thaw.
-- **Loading indicator is approximate.** wry/WebView2 has no page-load-started event, so the spinner is driven by navigation/title changes.
-- **Windows first.** The current engine impl is WebView2; Linux/macOS would need WebKitGTK/WKWebView impls of `BrowserEngine`.
-- **Not full Chrome.** No extensions, sync, profiles, or built-in PDF viewer UI (WebView2's is disabled by the tuning flags).
+- **Loading indicator is approximate.** wry's backends have no reliable page-load-started event, so the spinner is driven by navigation/title changes.
+- **Two desktop platforms, three planned.** Windows (WebView2) and Linux (WebKitGTK) build from the same tree and are covered by CI; macOS code paths exist but are untested, and Android (WebView backend) is documented future work — see [docs/PLATFORMS.md](docs/PLATFORMS.md).
+- **Not full Chrome.** No extensions, sync, profiles, or built-in PDF viewer UI (the Windows tuning flags disable WebView2's).
 - **Favicons via Google's service** — a network fetch per host; offline you get letter tiles.
 - **`--renderer-process-limit` / JS heap cap caveats.** The renderer limit is a hint WebView2 may or may not honor; the heap cap trades memory for possible GC pressure on very heavy pages.
+
+## What's new in v0.5.0
+
+- **Linux build**: a portable `KikyaBrowser-<v>-linux-x86_64.tar.gz` (binary + `.desktop` entry + icon + per-user `install.sh`, no root) attaches to every release alongside the Windows Setup/portable exe. Same codebase, same UI — WebKitGTK under the hood instead of WebView2.
+- **One tree, two desktop builds**: GitHub Actions CI builds and tests on both Windows and Linux for every push; a `vX.Y.Z` tag builds both release assets automatically (`.github/workflows/`).
+- **Native window chrome on Linux**: on Linux/macOS the window uses the WM's own decorations (move/resize/maximize handled by your window manager); the custom Windows caption buttons hide there.
+- **Platform-aware updater**: the in-app updater picks the right asset for your OS and keeps your profile (history, bookmarks, cookies) — Windows profiles are untouched by this change.
+- **Android is next** (documented, not shipped yet): the planned Android WebView backend and the steps to get there are described in [docs/PLATFORMS.md](docs/PLATFORMS.md).
 
 ## What's new in v0.3.2
 
@@ -149,10 +160,22 @@ cargo test
 - **Gentle RAM tuning**: renderer-process limit (3), no pings, no device discovery / print preview / speech API — on top of the existing freeze/thaw and lazy restore. Nothing is unloaded or muted.
 - **Tab indicator fix**: background tabs are now correctly shown dimmed ("frozen") in the tab strip.
 
+## Platforms
+
+| | Windows | Linux |
+| --- | --- | --- |
+| Engine | WebView2 (Blink) | WebKitGTK (WebKit) |
+| Release assets | `KikyaBrowser-Setup.exe`, portable `kikya-browser.exe` | `KikyaBrowser-<v>-linux-x86_64.tar.gz` |
+| Profile | `%LOCALAPPDATA%\chromium-rust` | `~/.local/share/kikya-browser` (XDG) |
+
+Android is the planned third target (Android WebView backend); the step-by-step plan lives in [docs/PLATFORMS.md](docs/PLATFORMS.md).
+
 ## Download
 
-Grab `KikyaBrowser-Setup.exe` from the [v0.3.2 release](https://github.com/nazarvalyo-dotcom/kikya-browser/releases/tag/v0.3.2) and run it — it installs per-user to `%LOCALAPPDATA%\Programs\KikyaBrowser`, adds Desktop/Start Menu shortcuts and a standard uninstall entry (Settings → Apps). A portable `kikya-browser.exe` (single self-contained executable, no install) is also attached to each release. Requires Windows 10/11 with the WebView2 Runtime (preinstalled on Windows 11).
+**Windows** — grab `KikyaBrowser-Setup.exe` from the [latest release](https://github.com/nazarvalyo-dotcom/kikya-browser/releases/latest) and run it — it installs per-user to `%LOCALAPPDATA%\Programs\KikyaBrowser`, adds Desktop/Start Menu shortcuts and a standard uninstall entry (Settings → Apps). A portable `kikya-browser.exe` (single self-contained executable, no install) is also attached to each release. Requires Windows 10/11 with the WebView2 Runtime (preinstalled on Windows 11).
 
-**Updates:** the browser checks GitHub releases on startup (and on demand from the ⋮ menu → "Check for updates"). When a newer version exists, the menu offers "Update to vX.Y.Z" — it downloads the setup exe, restarts into the installer, and preserves your profile (history, bookmarks, cookies) in `%LOCALAPPDATA%\chromium-rust`.
+**Linux** — download `KikyaBrowser-<v>-linux-x86_64.tar.gz`, unpack it and run `./install.sh` for a per-user install (binary, `.desktop` entry and icon under `~/.local`, no root), or just run `./kikya-browser` from the unpacked folder. Requires the WebKitGTK 4.1 runtime (`libwebkit2gtk-4.1-0`, `libgtk-3-0` on Debian/Ubuntu).
 
-Building the installer: the setup stub embeds the browser exe, so `./build_installer.ps1` builds the browser first, then `installer/` (a tiny dependency-free Rust crate), producing `KikyaBrowser-Setup.exe`.
+**Updates:** the browser checks GitHub releases on startup (and on demand from the ⋮ menu → "Check for updates"). When a newer version exists, the menu offers "Update to vX.Y.Z" — it downloads the right asset for your OS (Setup exe on Windows, tarball/AppImage on Linux; AppImages launch in place) and preserves your profile (history, bookmarks, cookies).
+
+Building releases: `./build_installer.ps1` builds the browser first, then `installer/` (a tiny dependency-free Rust crate), producing `KikyaBrowser-Setup.exe` + `kikya-browser.exe`; `./packaging/linux/build-tarball.sh` produces the Linux tarball. Pushing a `vX.Y.Z` tag builds and attaches both platforms' assets via `.github/workflows/release.yml`.

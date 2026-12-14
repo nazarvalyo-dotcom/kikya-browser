@@ -3,19 +3,23 @@
 //! Architecture (Chromium-like, different components):
 //!   //chrome/browser  -> this Rust process: window, tabs, address bar,
 //!                        bookmarks, history, downloads (winit + wry)
-//!   //content/render  -> production WebView2 engine (Blink + V8), embedded
-//!                        via wry. That is, JavaScript, modern HTML/CSS,
-//!                        GPU acceleration and networking — real, from Chromium.
+//!   //content/render  -> production web engine, embedded via wry:
+//!                        WebView2 (Blink + V8) on Windows, WebKitGTK on
+//!                        Linux, WKWebView on macOS. JavaScript, modern
+//!                        HTML/CSS, GPU acceleration and networking — real.
 //!   Browsing (cookies, storage, cache) — a shared persistent WebContext with
 //!   a profile directory on disk, so sessions survive restarts.
 //!
 //! Tabs (as in Chromium):
 //!   1. Switching tabs does NOT unload the page: an inactive tab
-//!      is frozen (`set_visible(false)` — WebView2 puts the document into
-//!      `visibilityState=hidden`, so Blink throttles timers/rAF/media),
-//!      and thaws in place on return: scroll, forms, JS state
-//!      and navigation history are preserved. The WebView is destroyed ONLY on
-//!      tab close.
+//!      stays "visible" to the engine but is moved offscreen
+//!      (bounds at -10000,-10000). Hiding it with `set_visible(false)`
+//!      would put the document into `visibilityState=hidden`, which
+//!      throttles timers/rAF and suspends media (background music stops);
+//!      offscreen-visible keeps audio/timers running like a Chrome
+//!      background tab. State is preserved in place: scroll, forms,
+//!      JS state and navigation history survive switching. The WebView
+//!      is destroyed ONLY on tab close.
 //!   2. After restart tabs are restored from session.json as lazy
 //!      (`engine = None`): only the active one loads, the rest on first activation.
 //!   3. WebView2 runs with trimmed arguments (BROWSER_ARGS):
@@ -26,15 +30,21 @@
 //! but it builds only via mach as a whole browser (ports/servoshell),
 //! there is no ready embeddable Cargo API, and building on Windows needs a heavy
 //! toolchain. So the engine is abstracted behind the `BrowserEngine` trait:
-//! WebView2 implementation works now; Servo can be plugged in there later.
+//! the wry implementation works now (WebView2/WebKitGTK/WKWebView);
+//! Servo can be plugged in there later.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
+    cell::RefCell,
+    rc::Rc,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, Instant},
 };
 use winit::{
@@ -45,6 +55,12 @@ use winit::{
 };
 #[cfg(windows)]
 use wry::{WebViewBuilderExtWindows, WebViewExtWindows};
+#[cfg(target_os = "linux")]
+use wry::{WebViewBuilderExtUnix, WebViewExtUnix};
+// wry's GTK backend embeds webviews into X11 child windows only, so on Linux
+// we pin both winit and GDK to X11 (XWayland is present on Wayland desktops).
+#[cfg(target_os = "linux")]
+use winit::platform::x11::{EventLoopBuilderExtX11, WindowAttributesExtX11};
 use wry::{
     dpi::{LogicalPosition, LogicalSize},
     http::Request,
@@ -108,8 +124,16 @@ fn lang_init_script(lang: &str) -> String {
 }
 /// Regular Chrome User-Agent: Google blocks embedded WebViews
 /// («This browser or app may not be secure»). With a standard UA,
-/// Sign in with Google works like in real Chrome.
+/// Sign in with Google works like in real Chrome. The platform token
+/// matches the host OS so sites serve the right builds/downloads.
+#[cfg(windows)]
 const CHROME_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+#[cfg(target_os = "linux")]
+const CHROME_UA: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+#[cfg(target_os = "macos")]
+const CHROME_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+const CHROME_UA: &str = "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 /// Built-in updater: latest release of this repo on GitHub.
 const RELEASES_LATEST_URL: &str =
     "https://api.github.com/repos/nazarvalyo-dotcom/kikya-browser/releases/latest";
@@ -273,6 +297,14 @@ enum AppEvent {
     Exit,
     /// Page called window.open(...) — open a new tab.
     NewWindow(String),
+    /// Popup placeholder created inside the new-window handler
+    /// (the tab id is allocated there, before the WebView exists,
+    /// so early nav/title events already find the tab).
+    PopupOpened(u64, String),
+    /// Popup WebView built and stashed in `App::popup_pending`.
+    PopupReady(u64),
+    /// Popup WebView build failed — drop the placeholder tab.
+    PopupFailed(u64),
     DownloadStarted(String, String),
     DownloadCompleted(String, Option<String>, bool),
     /// Update check done: newer version (tag without 'v', installer URL).
@@ -323,10 +355,11 @@ struct Session {
     active: usize,
 }
 
-/// Tab. `engine = Some(..)` — live (frozen when inactive) WebView:
-/// page is not reloaded on switch. `engine = None` — not mounted in
-/// this run: either a session-restored tab not opened yet, or a tab
-/// discarded by the LRU limiter (reloaded from its URL on activation).
+/// Tab. `engine = Some(..)` — live WebView (kept "visible" offscreen
+/// while inactive, so media/timers keep running): page is not reloaded
+/// on switch. `engine = None` — not mounted in this run: either a
+/// session-restored tab not opened yet, or a tab discarded by the LRU
+/// limiter (reloaded from its URL on activation).
 struct Tab {
     id: u64,
     title: String,
@@ -414,7 +447,24 @@ fn theme_radius() -> u32 { 22 }
 fn theme_tab_radius() -> u32 { 16 }
 fn theme_density() -> String { "normal".to_string() }
 fn theme_tab_style() -> String { "rounded".to_string() }
-fn theme_font_family() -> String { "Segoe UI".to_string() }
+fn theme_font_family() -> String {
+    #[cfg(windows)]
+    {
+        "Segoe UI".to_string()
+    }
+    #[cfg(target_os = "linux")]
+    {
+        "Cantarell".to_string()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        "SF Pro Text".to_string()
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    {
+        "system-ui".to_string()
+    }
+}
 fn theme_font_size() -> u32 { 14 }
 fn theme_anim() -> String { "full".to_string() }
 fn theme_true() -> bool { true }
@@ -471,7 +521,8 @@ impl Theme {
         }
         if !matches!(
             self.font_family.as_str(),
-            "Segoe UI" | "Arial" | "Verdana" | "Georgia" | "Tahoma" | "Consolas"
+            "Segoe UI" | "Arial" | "Verdana" | "Georgia" | "Tahoma" | "Consolas" | "Cantarell"
+                | "Ubuntu" | "Noto Sans" | "DejaVu Sans" | "SF Pro Text" | "system-ui"
         ) {
             self.font_family = theme_font_family();
         }
@@ -495,21 +546,116 @@ fn profile_dir() -> PathBuf {
     if let Ok(p) = std::env::var("CHROMIUM_RUST_PROFILE") {
         return PathBuf::from(p);
     }
+    #[cfg(windows)]
     if let Ok(local) = std::env::var("LOCALAPPDATA") {
         return PathBuf::from(local).join("chromium-rust");
+    }
+    #[cfg(target_os = "linux")]
+    {
+        // XDG Base Directory: $XDG_DATA_HOME/kikya-browser, else ~/.local/share/…
+        if let Ok(x) = std::env::var("XDG_DATA_HOME") {
+            if !x.is_empty() {
+                return PathBuf::from(x).join("kikya-browser");
+            }
+        }
+        if let Ok(h) = std::env::var("HOME") {
+            return PathBuf::from(h)
+                .join(".local")
+                .join("share")
+                .join("kikya-browser");
+        }
+    }
+    #[cfg(target_os = "macos")]
+    if let Ok(h) = std::env::var("HOME") {
+        return PathBuf::from(h)
+            .join("Library")
+            .join("Application Support")
+            .join("Kikya Browser");
     }
     PathBuf::from(".").join("chromium-rust-profile")
 }
 
 fn downloads_dir() -> PathBuf {
+    #[cfg(windows)]
     let dir = if let Ok(u) = std::env::var("USERPROFILE") {
         PathBuf::from(u).join("Downloads")
+    } else {
+        profile_dir().join("downloads")
+    };
+    #[cfg(target_os = "linux")]
+    let dir = {
+        // $XDG_DOWNLOAD_DIR, else ~/Downloads if that folder exists.
+        let xdg = std::env::var("XDG_DOWNLOAD_DIR").ok().filter(|s| !s.is_empty());
+        let home_dl = std::env::var("HOME").ok().map(|h| PathBuf::from(h).join("Downloads"));
+        match xdg {
+            Some(x) => PathBuf::from(x),
+            None => match home_dl {
+                Some(d) if d.is_dir() => d,
+                _ => profile_dir().join("downloads"),
+            },
+        }
+    };
+    #[cfg(not(any(windows, target_os = "linux")))]
+    let dir = if let Ok(h) = std::env::var("HOME") {
+        PathBuf::from(h).join("Downloads")
     } else {
         profile_dir().join("downloads")
     };
     let _ = std::fs::create_dir_all(&dir);
     dir
 }
+
+/// Opens a file (revealing it in the file manager when `reveal`) or a
+/// folder with the OS default handler: Explorer / xdg-open / Finder open.
+fn open_path_in_file_manager(path: &str, reveal: bool) {
+    #[cfg(windows)]
+    {
+        let arg = if reveal {
+            format!("/select,{path}")
+        } else {
+            path.to_string()
+        };
+        let _ = std::process::Command::new("explorer").arg(arg).spawn();
+    }
+    #[cfg(target_os = "linux")]
+    {
+        // xdg-open on the file opens it with its default app; on the parent
+        // folder it reveals it in the file manager (works everywhere).
+        let target = if reveal {
+            std::path::Path::new(path)
+                .parent()
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_else(|| path.to_string())
+        } else {
+            path.to_string()
+        };
+        let _ = std::process::Command::new("xdg-open").arg(&target).spawn();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let mut cmd = std::process::Command::new("open");
+        if reveal {
+            cmd.arg("-R");
+        }
+        cmd.arg(path);
+        let _ = cmd.spawn();
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    {
+        let _ = (path, reveal);
+    }
+}
+
+/// Subdirectory under the profile holding the WebKitGTK/WebView2 storage.
+/// Windows keeps the historical "webview2" name so existing profiles
+/// (cookies, logins) keep working after the update.
+const WEB_DATA_SUBDIR: &str = if cfg!(windows) {
+    "webview2"
+} else if cfg!(target_os = "macos") {
+    "wkwebview"
+} else {
+    "webkitgtk"
+};
 
 fn load_json<T>(path: &Path) -> T
 where
@@ -780,27 +926,27 @@ fn check_latest_release() -> Result<Option<(String, String)>, ()> {
     fn url_of(a: &Value) -> Option<&str> {
         a.get("browser_download_url").and_then(Value::as_str)
     }
-    // Prefer the setup installer, fall back to any .exe asset.
+    // Pick the asset for this platform: Windows prefers the Setup installer,
+    // Linux prefers an AppImage (self-contained, launched in place), then
+    // the portable tarball. Other platforms fall back to any asset name.
+    #[cfg(windows)]
+    let prefer = |n: &str| n.contains("setup") || n.ends_with(".exe");
+    #[cfg(target_os = "linux")]
+    let prefer = |n: &str| {
+        n.ends_with(".appimage") || n.ends_with(".tar.gz") || n.ends_with(".deb") || n.ends_with(".rpm")
+    };
+    #[cfg(not(any(windows, target_os = "linux")))]
+    let prefer = |n: &str| !n.is_empty();
     let pick = assets
         .iter()
         .filter(|a| {
             a.get("name")
                 .and_then(Value::as_str)
-                .is_some_and(|n| n.to_ascii_lowercase().contains("setup"))
+                .is_some_and(|n| prefer(&n.to_ascii_lowercase()))
         })
         .filter_map(url_of)
         .next()
-        .or_else(|| {
-            assets
-                .iter()
-                .filter(|a| {
-                    a.get("name")
-                        .and_then(Value::as_str)
-                        .is_some_and(|n| n.to_ascii_lowercase().ends_with(".exe"))
-                })
-                .filter_map(url_of)
-                .next()
-        })
+        .or_else(|| assets.iter().filter_map(url_of).next())
         .ok_or(())?;
     Ok(Some((version, pick.to_string())))
 }
@@ -835,6 +981,158 @@ fn spawn_update_check(proxy: EventLoopProxy<AppEvent>) {
 
 const CHROME_HTML: &str = include_str!("chrome.html");
 
+// ===================== Popup (window.open) support =====================
+
+/// Builds a real WebView inside wry's new-window handler so the engine can
+/// hand it to the page as the popup (`NewWindowResponse::Create`). This is
+/// what makes the common OAuth / `window.open('about:blank')` + redirect
+/// pattern work: the opener keeps a live handle (`window.opener`, and the
+/// later `popup.location = target` navigation lands in this WebView)
+/// instead of a denied popup whose target gets lost.
+///
+/// wry dispatches the handler on the message loop precisely so building a
+/// WebView inside it is safe. The built WebView is stashed in `pending`
+/// (it is not `Send`, so it cannot ride the event proxy) and picked up by
+/// the App on `AppEvent::PopupReady`, which attaches it to the placeholder
+/// tab created from `AppEvent::PopupOpened`.
+#[derive(Clone)]
+struct PopupFactory {
+    proxy: EventLoopProxy<AppEvent>,
+    window: Arc<Window>,
+    pending: Rc<RefCell<Vec<(u64, WebView)>>>,
+    next_id: Arc<AtomicU64>,
+    init_script: String,
+    lang: String,
+    down_dir: PathBuf,
+}
+
+impl PopupFactory {
+    fn handle_new_window(
+        &self,
+        url: String,
+        features: wry::NewWindowFeatures,
+    ) -> NewWindowResponse {
+        // Windows (WebView2) and Linux (WebKitGTK) can adopt a WebView we
+        // build here. macOS expects a raw WKWebView and wry only exposes
+        // its own subclass, so there we keep the old deny + new-tab path.
+        #[cfg(any(windows, target_os = "linux"))]
+        {
+            let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+            // Register the placeholder tab BEFORE building: nav/title
+            // events from the popup can fire during build, and queued
+            // events keep send order, so they will find their tab.
+            let _ = self.proxy.send_event(AppEvent::PopupOpened(id, url.clone()));
+
+            let mut builder = WebViewBuilder::new();
+            #[cfg(windows)]
+            {
+                // The created WebView must share the opener's environment
+                // (same WebView2 profile/cookies/storage).
+                builder = builder.with_environment(features.opener.environment.clone());
+            }
+            #[cfg(target_os = "linux")]
+            {
+                // The created WebView must be related to the opener
+                // (shared WebKit process/data store).
+                builder = builder.with_related_view(features.opener.webview.clone());
+            }
+            builder = with_ram_tuned_args(builder, &self.lang);
+            #[cfg(windows)]
+            {
+                builder = builder.with_browser_accelerator_keys(false);
+            }
+
+            // Approximate bounds; `apply_layout` corrects them on PopupReady.
+            let scale = self.window.scale_factor();
+            let sz = self.window.inner_size().to_logical::<u32>(scale);
+            let inset: u32 = if cfg!(windows) { FRAME_INSET } else { 0 };
+            let w = sz.width.saturating_sub(inset * 2).max(10);
+            let h = sz
+                .height
+                .saturating_sub(inset + CHROME_H + inset)
+                .max(10);
+
+            let (p_nav, p_title, p_load, p_ipc) = (
+                self.proxy.clone(),
+                self.proxy.clone(),
+                self.proxy.clone(),
+                self.proxy.clone(),
+            );
+            let down_dir = self.down_dir.clone();
+            let (p_dl_start, p_dl_done) = (self.proxy.clone(), self.proxy.clone());
+            let factory = self.clone();
+            builder = builder
+                .with_bounds(Rect {
+                    position: LogicalPosition::new(inset as i32, (inset + CHROME_H) as i32)
+                        .into(),
+                    size: LogicalSize::new(w, h).into(),
+                })
+                .with_user_agent(CHROME_UA)
+                .with_initialization_script(self.init_script.clone())
+                .with_ipc_handler(move |req: Request<String>| {
+                    let _ = p_ipc.send_event(AppEvent::PageIpc(id, req.body().clone()));
+                })
+                .with_navigation_handler(move |u: String| {
+                    let _ = p_nav.send_event(AppEvent::Navigated(id, u));
+                    true
+                })
+                .with_document_title_changed_handler(move |t: String| {
+                    let _ = p_title.send_event(AppEvent::TitleChanged(id, t));
+                })
+                .with_on_page_load_handler(move |ev: PageLoadEvent, _url: String| {
+                    let _ = p_load.send_event(AppEvent::PageLoad(
+                        id,
+                        matches!(ev, PageLoadEvent::Started),
+                    ));
+                })
+                .with_new_window_req_handler(move |u: String, f| factory.handle_new_window(u, f))
+                .with_download_started_handler(move |url: String, path: &mut PathBuf| {
+                    *path = unique_download_path(&down_dir, &url);
+                    let _ = p_dl_start.send_event(AppEvent::DownloadStarted(
+                        url,
+                        path.to_string_lossy().into_owned(),
+                    ));
+                    true
+                })
+                .with_download_completed_handler(
+                    move |url: String, path: Option<PathBuf>, ok: bool| {
+                        let _ = p_dl_done.send_event(AppEvent::DownloadCompleted(
+                            url,
+                            path.map(|p| p.to_string_lossy().into_owned()),
+                            ok,
+                        ));
+                    },
+                )
+                .with_url(url.clone());
+            match builder.build_as_child(self.window.as_ref()) {
+                Ok(view) => {
+                    #[cfg(windows)]
+                    let core = view.webview();
+                    #[cfg(target_os = "linux")]
+                    let core = WebViewExtUnix::webview(&view);
+                    // Keep the wry WebView alive in `pending` (and later in
+                    // the tab): dropping it might tear down the controller
+                    // the engine just adopted.
+                    self.pending.borrow_mut().push((id, view));
+                    let _ = self.proxy.send_event(AppEvent::PopupReady(id));
+                    return NewWindowResponse::Create { webview: core };
+                }
+                Err(e) => {
+                    eprintln!("popup webview build failed: {e}");
+                    let _ = self.proxy.send_event(AppEvent::PopupFailed(id));
+                }
+            }
+        }
+        // Fallback (unsupported platform or build failure): open a plain
+        // tab — but never for about:* URLs, a blank popup target has no
+        // meaningful tab to show.
+        if !url.starts_with("about:") {
+            let _ = self.proxy.send_event(AppEvent::NewWindow(url));
+        }
+        NewWindowResponse::Deny
+    }
+}
+
 // ===================== Application =====================
 
 struct App {
@@ -844,7 +1142,13 @@ struct App {
     web_context: WebContext,
     tabs: Vec<Tab>,
     active_id: Option<u64>,
-    next_id: u64,
+    /// Shared with popup factories (new-window handlers run on the main
+    /// loop but allocate ids themselves, before the App sees the popup).
+    next_id: Arc<AtomicU64>,
+    /// Popup WebViews waiting to be attached to their placeholder tabs.
+    /// `Rc` is fine: wry handlers run on the main loop, and `WebView`
+    /// is not `Send` so it cannot travel through the event proxy.
+    popup_pending: Rc<RefCell<Vec<(u64, WebView)>>>,
     size: (u32, u32),
     popup_open: bool,
     profile: PathBuf,
@@ -920,8 +1224,9 @@ impl App {
     /// Perimeter frame width: all WebViews inset by this on every side
     /// (0 when maximized) so the top-level window keeps an 8px grabbable
     /// edge for native resizing + acrylic blur shows through.
+    /// Windows-only: Linux/macOS use the WM's decorations and resize border.
     fn frame_inset(&self) -> u32 {
-        if self.maximized {
+        if self.maximized || !cfg!(windows) {
             0
         } else {
             FRAME_INSET
@@ -929,10 +1234,12 @@ impl App {
     }
 
     /// Layout: chrome on top, active tab content below it.
-    /// Freeze/thaw: inactive but live tabs are only hidden
-    /// (`set_visible(false)` — page frozen, state preserved),
-    /// active one shown again in place.
-    /// Optimization: bounds/visibility are only sent when they changed.
+    /// Inactive but live tabs stay launched ("visible" to the engine)
+    /// with bounds parked offscreen — `set_visible(false)` would report
+    /// `visibilityState=hidden`, suspending media/timers (background
+    /// music stops). Offscreen-visible keeps them running like Chrome
+    /// background tabs while the parent window clips them out of sight.
+    /// Optimization: bounds are only sent when they changed.
     fn apply_layout(&mut self) {
         let (w, h) = self.size;
         let inset = self.frame_inset();
@@ -978,26 +1285,49 @@ impl App {
                 }
             }
         }
+        #[cfg(target_os = "linux")]
+        if self.popup_open {
+            /* Same overlap problem as on Windows, X11 flavour: every
+               wry WebView lives in its own X11 child window under the
+               toplevel, and siblings stack in creation order — chrome
+               was created first (bottom), so the content WebViews cover
+               the expanded panel area. Raise chrome's container window
+               (wry wraps the X window in a GtkWindow; follow the webview
+               widget up to its toplevel) above its siblings. */
+            if let Some(chrome) = &self.chrome {
+                use gtk::prelude::WidgetExt;
+                if let Some(top) = chrome.webview().toplevel() {
+                    if let Some(win) = top.window() {
+                        win.raise();
+                    }
+                }
+            }
+        }
         let active_id = self.active_id;
         for tab in &mut self.tabs {
             let Some(engine) = &tab.engine else { continue };
             let visible = Some(tab.id) == active_id;
+            // Inactive tabs stay "visible" but offscreen (-10000,-10000):
+            // set_visible(false) would suspend the page (media stops,
+            // timers throttle). The parent window clips the child HWND /
+            // X window at negative coords out of sight. Size tracks the
+            // active tab so returning needs no resize relayout flash.
             let want = if visible {
                 (true, inset as i32, content_y as i32, inner_w, content_h)
-            } else if let Some(prev) = tab.last_bounds {
-                // Invisible: keep old coords so resize drags don't re-touch it.
-                (false, prev.1, prev.2, prev.3, prev.4)
             } else {
-                (false, inset as i32, content_y as i32, inner_w, content_h)
+                (true, -10000, -10000, inner_w, content_h)
             };
             if tab.last_bounds == Some(want) {
                 continue;
             }
+            engine.set_visible(true);
             if visible {
-                engine.set_visible(true);
                 engine.set_bounds(Self::rect(inset, content_y, inner_w, content_h));
             } else {
-                engine.set_visible(false);
+                engine.set_bounds(Rect {
+                    position: LogicalPosition::new(-10000, -10000).into(),
+                    size: LogicalSize::new(inner_w, content_h).into(),
+                });
             }
             tab.last_bounds = Some(want);
         }
@@ -1028,7 +1358,7 @@ impl App {
             "tabs": self.tabs.iter().map(|t| json!({
                 "id": t.id, "title": t.title, "url": t.url,
                 // Frozen (dimmed in UI) = not yet mounted after a restart
-                // OR a live tab hidden in the background (set_visible(false)).
+                // OR a live tab parked offscreen in the background.
                 "loading": t.loading,
                 "frozen": t.engine.is_none() || Some(t.id) != self.active_id,
             })).collect::<Vec<_>>(),
@@ -1244,8 +1574,8 @@ impl App {
     }
 
     /// Mount WebView for a tab (if not mounted yet):
-    /// loads the tab's saved URL. Live tabs untouched —
-    /// they freeze/thaw via visibility.
+    /// loads the tab's saved URL. Live tabs untouched — inactive ones
+    /// stay "visible" offscreen (see apply_layout).
     fn mount_tab(&mut self, id: u64) {
         let (url, chrome_h, width, content_h) = {
             let Some(tab) = self.tabs.iter().find(|t| t.id == id) else { return };
@@ -1264,8 +1594,8 @@ impl App {
         };
         let Some(window) = self.window.clone() else { return };
         let proxy = self.proxy.clone();
-        let (p_nav, p_title, p_load, p_new, p_dl_start, p_dl_done, p_ipc) = (
-            proxy.clone(), proxy.clone(), proxy.clone(), proxy.clone(), proxy.clone(), proxy.clone(), proxy.clone(),
+        let (p_nav, p_title, p_load, p_dl_start, p_dl_done, p_ipc) = (
+            proxy.clone(), proxy.clone(), proxy.clone(), proxy.clone(), proxy.clone(), proxy.clone(),
         );
         let down_dir = self.down_dir.clone();
 
@@ -1279,6 +1609,19 @@ impl App {
             }
         };
         let inset = self.frame_inset();
+        // Factory for window.open popups: builds a real WebView inside
+        // wry's new-window handler so the opener keeps a live popup
+        // handle (window.opener / location redirect) instead of a
+        // denied popup. See PopupFactory.
+        let popup_factory = PopupFactory {
+            proxy: proxy.clone(),
+            window: window.clone(),
+            pending: self.popup_pending.clone(),
+            next_id: self.next_id.clone(),
+            init_script: init_script.clone(),
+            lang: lang.clone(),
+            down_dir: down_dir.clone(),
+        };
         let mut builder = WebViewBuilder::new_with_web_context(&mut self.web_context);
         builder = with_ram_tuned_args(builder, &lang);
         #[cfg(windows)]
@@ -1315,9 +1658,9 @@ impl App {
                     matches!(ev, PageLoadEvent::Started),
                 ));
             })
-            .with_new_window_req_handler(move |u: String, _features| {
-                let _ = p_new.send_event(AppEvent::NewWindow(u));
-                NewWindowResponse::Deny
+            .with_new_window_req_handler({
+                let factory = popup_factory.clone();
+                move |u: String, features| factory.handle_new_window(u, features)
             })
             .with_download_started_handler(move |url: String, path: &mut PathBuf| {
                 *path = unique_download_path(&down_dir, &url);
@@ -1350,7 +1693,15 @@ impl App {
                         content_h,
                     ));
                 } else {
-                    engine.set_visible(false);
+                    // Inactive: keep "visible" but parked offscreen so the
+                    // page is not suspended (see apply_layout). Setting the
+                    // bounds now just avoids a flash over the page;
+                    // apply_layout re-sets them right after.
+                    engine.set_visible(true);
+                    engine.set_bounds(Rect {
+                        position: LogicalPosition::new(-10000, -10000).into(),
+                        size: LogicalSize::new(width.saturating_sub(inset * 2).max(10), content_h).into(),
+                    });
                 }
                 if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
                     tab.engine = Some(engine);
@@ -1431,8 +1782,7 @@ impl App {
     }
 
     fn create_tab(&mut self, url: Option<String>) -> u64 {
-        let id = self.next_id;
-        self.next_id += 1;
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let url = url.unwrap_or_else(|| HOME_URL.into());
         let title = if url == NTP_URL {
             "New Tab".to_string()
@@ -1748,20 +2098,13 @@ impl App {
             }
             Some("home") => self.navigate_active(HOME_URL),
             Some("open_file") => {
-                #[cfg(windows)]
                 if let Some(p) = v.get("path").and_then(Value::as_str) {
-                    let _ = std::process::Command::new("explorer")
-                        .arg(format!("/select,{p}"))
-                        .spawn();
+                    open_path_in_file_manager(p, true);
                 }
             }
             Some("open_downloads_folder") => {
-                #[cfg(windows)]
-                {
-                    let _ = std::process::Command::new("explorer")
-                        .arg(&self.down_dir)
-                        .spawn();
-                }
+                let dir = self.down_dir.to_string_lossy().into_owned();
+                open_path_in_file_manager(&dir, false);
             }
             Some("back") => {
                 if let Some(e) = self.active_tab().and_then(|t| t.engine.as_ref()) { e.back(); }
@@ -1871,7 +2214,29 @@ impl App {
         }
         self.update_state = "downloading".into();
         self.push_state();
-        let dest = self.profile.join("update").join("KikyaBrowser-Setup.exe");
+        // Keep the asset's own file name (the extension tells UpdateReady
+        // how to "install" it); fall back per platform if the URL has none.
+        let url_name = url.rsplit('/').next().unwrap_or("");
+        let fallback = {
+            #[cfg(windows)]
+            {
+                "KikyaBrowser-Setup.exe"
+            }
+            #[cfg(target_os = "linux")]
+            {
+                "KikyaBrowser.AppImage"
+            }
+            #[cfg(not(any(windows, target_os = "linux")))]
+            {
+                "KikyaBrowser-update"
+            }
+        };
+        let file_name = if url_name.is_empty() || url_name.contains(['?', '#']) {
+            fallback
+        } else {
+            url_name
+        };
+        let dest = self.profile.join("update").join(file_name);
         let proxy = self.proxy.clone();
         std::thread::spawn(move || {
             if let Some(parent) = dest.parent() {
@@ -1934,8 +2299,12 @@ impl ApplicationHandler<AppEvent> for App {
             .with_title("Kikya Browser")
             .with_inner_size(LogicalSize::new(DEFAULT_W, DEFAULT_H))
             .with_window_icon(window_icon())
-            // Frameless window: custom caption buttons in the tab strip (as in Chrome).
-            .with_decorations(false)
+            // Frameless window on Windows: custom caption buttons in the
+            // tab strip (as in Chrome) + DWM acrylic / native edge resize.
+            // Linux/macOS keep native decorations — Wayland/X11 window
+            // managers provide move/resize there, and chrome.html hides
+            // its caption buttons on those platforms.
+            .with_decorations(cfg!(windows))
             .with_resizable(true)
             .with_min_inner_size(LogicalSize::new(480, 360))
             // Opaque top-level window (0.4.0): the old transparent window
@@ -1944,6 +2313,10 @@ impl ApplicationHandler<AppEvent> for App {
             // now comes from the documented DWM system backdrop, which
             // works on an opaque window.
             .with_transparent(false);
+        // X11 WM_CLASS / Wayland app_id = "kikya-browser", matching the
+        // installed .desktop entry (StartupWMClass) and the icon name.
+        #[cfg(target_os = "linux")]
+        let attrs = attrs.with_name("kikya-browser", "kikya-browser");
         let window = Arc::new(event_loop.create_window(attrs).expect("create window"));
         self.size = {
             let s = window.inner_size().to_logical::<u32>(window.scale_factor());
@@ -1988,8 +2361,7 @@ impl ApplicationHandler<AppEvent> for App {
             // the rest load on first switch to them (RAM saving).
             let saved_active = self.initial_active;
             for e in std::mem::take(&mut self.initial_tabs) {
-                let id = self.next_id;
-                self.next_id += 1;
+                let id = self.next_id.fetch_add(1, Ordering::Relaxed);
                 let title = if e.title.is_empty() {
                     host_of(&e.url)
                 } else {
@@ -2061,7 +2433,9 @@ impl ApplicationHandler<AppEvent> for App {
             AppEvent::Navigated(id, url) => {
                 // NTP loads as data:text/html... — keep the NTP marker so the
                 // omnibox stays empty and the tab isn't saved to the session.
-                if url.starts_with("data:") {
+                // about:blank is a popup's initial navigation (the opener
+                // redirects it right after) — don't clobber the tab URL.
+                if url.starts_with("data:") || url == "about:blank" {
                     return;
                 }
                 let is_active = self.active_id == Some(id);
@@ -2114,7 +2488,69 @@ impl ApplicationHandler<AppEvent> for App {
                 event_loop.exit();
             }
             AppEvent::NewWindow(url) => {
-                self.create_tab(Some(normalize_url(&url)));
+                // Fallback path (macOS / popup build failure). Never open
+                // a tab for about:* — a blank popup target is meaningless
+                // on its own; the redirect that follows needs the real
+                // popup WebView (Create path), not a fresh tab.
+                if !url.starts_with("about:") {
+                    self.create_tab(Some(normalize_url(&url)));
+                }
+            }
+            AppEvent::PopupOpened(id, url) => {
+                // Placeholder tab for a popup whose WebView is being built
+                // right now in the new-window handler. Not mounted and not
+                // activated yet — PopupReady attaches the engine.
+                if self.tabs.iter().all(|t| t.id != id) {
+                    let title = if url.starts_with("about:") {
+                        "New Tab".into()
+                    } else {
+                        host_of(&url)
+                    };
+                    self.tabs.push(Tab {
+                        id,
+                        title,
+                        url,
+                        engine: None,
+                        loading: true,
+                        zoom: 1.0,
+                        last_bounds: None,
+                        last_used: Instant::now(),
+                    });
+                    self.push_state();
+                }
+            }
+            AppEvent::PopupReady(id) => {
+                let view = {
+                    let mut pending = self.popup_pending.borrow_mut();
+                    pending
+                        .iter()
+                        .position(|(pid, _)| *pid == id)
+                        .map(|i| pending.remove(i).1)
+                };
+                if let Some(view) = view {
+                    let engine = WryEngine(view);
+                    if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
+                        tab.engine = Some(engine);
+                        tab.loading = true;
+                    }
+                    self.active_id = Some(id);
+                    self.apply_layout();
+                    if let Some(tab) = self.tabs.iter().find(|t| t.id == id) {
+                        if let Some(e) = &tab.engine {
+                            e.focus();
+                        }
+                    }
+                    self.enforce_live_limit();
+                    self.save_session();
+                    self.push_state();
+                }
+            }
+            AppEvent::PopupFailed(id) => {
+                // The popup WebView never materialised — drop the placeholder.
+                if self.tabs.iter().any(|t| t.id == id && t.engine.is_none()) {
+                    self.tabs.retain(|t| t.id != id);
+                    self.push_state();
+                }
             }
             AppEvent::DownloadStarted(url, path) => {
                 self.downloads.push(DownloadItem {
@@ -2144,16 +2580,45 @@ impl ApplicationHandler<AppEvent> for App {
                 self.push_state();
             }
             AppEvent::UpdateReady(path) => {
-                // Launch the downloaded installer, then exit so the
-                // running exe unlocks and the installer can replace it.
+                // Windows: launch the setup installer silently, then exit
+                // so the running exe unlocks and the installer replaces it.
+                // Linux AppImage: mark executable and launch the new build
+                // in place (it replaces itself at the same path next run).
+                // Other assets (.tar.gz/.deb/...): leave the file in the
+                // update folder and just exit — the user installs manually.
                 #[cfg(windows)]
                 {
                     let _ = std::process::Command::new(&path).arg("--silent").spawn();
+                }
+                #[cfg(target_os = "linux")]
+                {
+                    let is_appimage = path
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .is_some_and(|e| e.eq_ignore_ascii_case("AppImage"));
+                    if is_appimage {
+                        use std::os::unix::fs::PermissionsExt;
+                        let _ = std::fs::set_permissions(
+                            &path,
+                            std::fs::Permissions::from_mode(0o755),
+                        );
+                        let _ = std::process::Command::new(&path).spawn();
+                    }
                 }
                 self.save_session();
                 self.flush_saves_now();
                 event_loop.exit();
             }
+        }
+    }
+
+    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
+        // wry's GTK/WebKitGTK backend needs the GTK main loop pumped alongside
+        // winit's event loop (wry docs: gtk::main_iteration_do in about_to_wait).
+        // Without this WebKitGTK never dispatches timers/network/rendering.
+        #[cfg(target_os = "linux")]
+        while gtk::events_pending() {
+            gtk::main_iteration_do(false);
         }
     }
 }
@@ -2483,29 +2948,37 @@ fn start_native_resize(window: &Window, dir: &str) {
 }
 
 fn window_icon() -> Option<winit::window::Icon> {
-    #[cfg(windows)]
-    {
-        use std::io::Cursor;
-        let img = image::ImageReader::new(Cursor::new(include_bytes!("../assets/icon.png")))
-            .with_guessed_format()
-            .ok()?
-            .decode()
-            .ok()?;
-        let (w, h) = (img.width(), img.height());
-        let rgba = img.to_rgba8().into_raw();
-        winit::window::Icon::from_rgba(rgba, w, h).ok()
-    }
-    #[cfg(not(windows))]
-    {
-        None
-    }
+    use std::io::Cursor;
+    let img = image::ImageReader::new(Cursor::new(include_bytes!("../assets/icon.png")))
+        .with_guessed_format()
+        .ok()?
+        .decode()
+        .ok()?;
+    let (w, h) = (img.width(), img.height());
+    let rgba = img.to_rgba8().into_raw();
+    winit::window::Icon::from_rgba(rgba, w, h).ok()
 }
 
 fn main() {
+    // Linux: wry's webviews are GTK widgets embedded through X11, so GTK must
+    // be initialised before any WebContext/WebView is created (WebContext::new
+    // touches the WebKit data manager) and GDK must use the X11 backend.
+    #[cfg(target_os = "linux")]
+    {
+        // SAFETY: called at the very start of main, before any other thread.
+        unsafe { std::env::set_var("GDK_BACKEND", "x11") };
+        if gtk::init().is_err() {
+            eprintln!(
+                "Kikya Browser: could not initialise GTK/WebKitGTK — is an X11 display (or XWayland) available? DISPLAY={:?}",
+                std::env::var("DISPLAY").unwrap_or_default()
+            );
+            std::process::exit(1);
+        }
+    }
     let initial_url = std::env::args().nth(1).map(|s| normalize_url(&s));
     let profile = profile_dir();
     let _ = std::fs::create_dir_all(&profile);
-    let _ = std::fs::create_dir_all(profile.join("webview2"));
+    let _ = std::fs::create_dir_all(profile.join(WEB_DATA_SUBDIR));
     let bookmarks: Vec<Entry> = load_json(&profile.join("bookmarks.json"));
     let history: Vec<Entry> = load_json(&profile.join("history.json"));
     // Previous session: tabs restore lazily (only the active one mounts immediately).
@@ -2518,9 +2991,12 @@ fn main() {
         _ => (Vec::new(), 0),
     };
 
-    let event_loop = EventLoop::<AppEvent>::with_user_event()
-        .build()
-        .expect("create event loop");
+    let mut event_loop_builder = EventLoop::<AppEvent>::with_user_event();
+    // wry needs an X11 raw window handle on Linux; pin winit to X11 (works on
+    // X11 sessions and through XWayland on Wayland desktops).
+    #[cfg(target_os = "linux")]
+    event_loop_builder.with_x11();
+    let event_loop = event_loop_builder.build().expect("create event loop");
     let proxy = event_loop.create_proxy();
 
     let mut app = App {
@@ -2529,10 +3005,11 @@ fn main() {
         chrome: None,
         // Shared context = shared cookies/storage/cache for all tabs,
         // disk directory = persistence between runs.
-        web_context: WebContext::new(Some(profile.join("webview2"))),
+        web_context: WebContext::new(Some(profile.join(WEB_DATA_SUBDIR))),
         tabs: Vec::new(),
         active_id: None,
-        next_id: 1,
+        next_id: Arc::new(AtomicU64::new(1)),
+        popup_pending: Rc::new(RefCell::new(Vec::new())),
         size: (DEFAULT_W, DEFAULT_H),
         popup_open: false,
         profile,

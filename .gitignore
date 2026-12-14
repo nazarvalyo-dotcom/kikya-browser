@@ -2,3 +2,5 @@
 /*.exe
 /installer/target
 /installer/*.exe
+/*.tar.gz
+/release

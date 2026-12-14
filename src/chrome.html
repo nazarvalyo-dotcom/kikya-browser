@@ -77,6 +77,10 @@
   .cap.close:hover{background:#e81123;color:#fff}
   .cap svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.2}
   #capRestore{display:none}
+  /* Linux/macOS run with native window decorations (the WM provides move,
+     resize and the min/max/close buttons), so hide the custom Windows-style
+     caption buttons and the frameless resize edges. */
+  body.native-decor #caption, body.native-decor .edge{display:none !important}
 
   /* --- toolbar (Material 3, translucent + blur) --- */
   #toolbar{display:flex;align-items:center;gap:2px;height:50px;padding:0 12px 0 8px;flex:0 0 auto;
@@ -336,7 +340,12 @@
     *{animation-duration:.01ms !important;animation-iteration-count:1 !important;transition-duration:.01ms !important}
   }
 </style><style id="customCss"></style></head>
-<body>
+<body><script>
+  /* Native decorations on Linux/macOS (see main.rs with_decorations):
+     the chrome webview still reports the host OS via its UA. Adds the
+     class before first paint so the caption buttons never flash. */
+  if(/Linux|Macintosh/.test(navigator.userAgent)) document.body.classList.add('native-decor');
+</script>
   <div id="bg"></div>
   <div id="tabs">
     <div id="dragspace"></div>
@@ -466,10 +475,13 @@
   }
   /* ==== Customize engine (0.4.0): theme state, presets, apply/send ==== */
   var themeSig = '', curTheme = null, themeSendTimer = null;
-  var THEME_FONTS = ['Segoe UI','Arial','Verdana','Georgia','Tahoma','Consolas'];
+  var THEME_FONTS = ['Segoe UI','Arial','Verdana','Georgia','Tahoma','Consolas',
+    'Cantarell','Ubuntu','Noto Sans','DejaVu Sans','SF Pro Text','system-ui'];
+  var PLATFORM_FONT = /Linux/.test(navigator.userAgent) ? 'Cantarell'
+    : /Macintosh/.test(navigator.userAgent) ? 'SF Pro Text' : 'Segoe UI';
   function themeDefaults(){ return {scheme:'dark',accent:'#a8c7fa',accent2:'#4285f4',surface:'#131314',
     glass_alpha:78,glass_blur:18,radius:22,tab_radius:16,density:'normal',tab_style:'rounded',
-    font_family:'Segoe UI',font_size:14,anim:'full',show_home:true,show_bookmarks:true,custom_css:''}; }
+    font_family:PLATFORM_FONT,font_size:14,anim:'full',show_home:true,show_bookmarks:true,custom_css:''}; }
   function normalizeTheme(t){
     var d=themeDefaults(), o={}, k;
     for(k in d) o[k]=d[k];
@@ -480,7 +492,7 @@
     o.density=['compact','normal','spacious'].indexOf(o.density)>=0?o.density:'normal';
     o.tab_style=['rounded','pill','flat'].indexOf(o.tab_style)>=0?o.tab_style:'rounded';
     o.anim=['full','reduced','off'].indexOf(o.anim)>=0?o.anim:'full';
-    if(THEME_FONTS.indexOf(o.font_family)<0) o.font_family='Segoe UI';
+    if(THEME_FONTS.indexOf(o.font_family)<0) o.font_family=PLATFORM_FONT;
     function clamp(v,lo,hi,fb){ v=parseInt(v,10); if(isNaN(v)) v=fb; return Math.max(lo,Math.min(hi,v)); }
     o.glass_alpha=clamp(o.glass_alpha,5,100,78); o.glass_blur=clamp(o.glass_blur,0,40,18);
     o.radius=clamp(o.radius,0,40,22); o.tab_radius=clamp(o.tab_radius,0,24,16);
@@ -492,12 +504,12 @@
   }
   var THEME_PRESETS = {
     Midnight: themeDefaults(),
-    Ocean: {scheme:'dark',accent:'#7dd3fc',accent2:'#0ea5e9',surface:'#0b1622',glass_alpha:74,glass_blur:20,radius:24,tab_radius:16,density:'normal',tab_style:'rounded',font_family:'Segoe UI',font_size:14,anim:'full',show_home:true,show_bookmarks:true,custom_css:''},
-    Sunset: {scheme:'dark',accent:'#ffb59d',accent2:'#f97316',surface:'#231417',glass_alpha:76,glass_blur:18,radius:22,tab_radius:18,density:'normal',tab_style:'rounded',font_family:'Segoe UI',font_size:14,anim:'full',show_home:true,show_bookmarks:true,custom_css:''},
+    Ocean: {scheme:'dark',accent:'#7dd3fc',accent2:'#0ea5e9',surface:'#0b1622',glass_alpha:74,glass_blur:20,radius:24,tab_radius:16,density:'normal',tab_style:'rounded',font_family:PLATFORM_FONT,font_size:14,anim:'full',show_home:true,show_bookmarks:true,custom_css:''},
+    Sunset: {scheme:'dark',accent:'#ffb59d',accent2:'#f97316',surface:'#231417',glass_alpha:76,glass_blur:18,radius:22,tab_radius:18,density:'normal',tab_style:'rounded',font_family:PLATFORM_FONT,font_size:14,anim:'full',show_home:true,show_bookmarks:true,custom_css:''},
     Forest: {scheme:'dark',accent:'#a7d7a0',accent2:'#4ade80',surface:'#0e1a12',glass_alpha:78,glass_blur:16,radius:20,tab_radius:14,density:'normal',tab_style:'rounded',font_family:'Georgia',font_size:14,anim:'full',show_home:true,show_bookmarks:true,custom_css:''},
-    Sakura: {scheme:'light',accent:'#c2185b',accent2:'#f48fb1',surface:'#fdf2f5',glass_alpha:82,glass_blur:16,radius:26,tab_radius:18,density:'normal',tab_style:'rounded',font_family:'Segoe UI',font_size:14,anim:'full',show_home:true,show_bookmarks:true,custom_css:''},
+    Sakura: {scheme:'light',accent:'#c2185b',accent2:'#f48fb1',surface:'#fdf2f5',glass_alpha:82,glass_blur:16,radius:26,tab_radius:18,density:'normal',tab_style:'rounded',font_family:PLATFORM_FONT,font_size:14,anim:'full',show_home:true,show_bookmarks:true,custom_css:''},
     Mono: {scheme:'dark',accent:'#e8eaed',accent2:'#9aa0a6',surface:'#111111',glass_alpha:85,glass_blur:10,radius:12,tab_radius:8,density:'compact',tab_style:'flat',font_family:'Consolas',font_size:13,anim:'reduced',show_home:false,show_bookmarks:true,custom_css:''},
-    Daylight: {scheme:'light',accent:'#0b57d0',accent2:'#4285f4',surface:'#f8fafd',glass_alpha:88,glass_blur:14,radius:18,tab_radius:12,density:'normal',tab_style:'rounded',font_family:'Segoe UI',font_size:14,anim:'full',show_home:true,show_bookmarks:true,custom_css:''}
+    Daylight: {scheme:'light',accent:'#0b57d0',accent2:'#4285f4',surface:'#f8fafd',glass_alpha:88,glass_blur:14,radius:18,tab_radius:12,density:'normal',tab_style:'rounded',font_family:PLATFORM_FONT,font_size:14,anim:'full',show_home:true,show_bookmarks:true,custom_css:''}
   };
   function hexToRgb(h){ var n=parseInt(String(h||'').replace('#',''),16);
     return [ (n>>16)&255, (n>>8)&255, n&255 ]; }

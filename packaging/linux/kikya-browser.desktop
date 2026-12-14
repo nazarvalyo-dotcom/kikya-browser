@@ -1,0 +1,20 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Kikya Browser
+GenericName=Web Browser
+Comment=A fast, lightweight desktop browser written in Rust
+Exec=kikya-browser %u
+TryExec=kikya-browser
+Icon=kikya-browser
+Terminal=false
+Categories=Network;WebBrowser;
+Keywords=browser;internet;web;
+StartupNotify=true
+StartupWMClass=kikya-browser
+MimeType=text/html;text/xml;application/xhtml+xml;application/xml;x-scheme-handler/http;x-scheme-handler/https;
+Actions=NewWindow;
+
+[Desktop Action NewWindow]
+Name=New Window
+Exec=kikya-browser %u

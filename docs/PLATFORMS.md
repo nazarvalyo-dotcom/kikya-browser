@@ -1,0 +1,40 @@
+# Platforms
+
+Kikya Browser is **one codebase, two desktop builds** today, with Android
+as the planned third target. Platform differences are isolated behind
+`#[cfg(...)]` blocks in `src/main.rs`; everything else (tabs, omnibox,
+bookmarks, history, downloads, zoom, find, chrome UI in `src/chrome.html`)
+is shared.
+
+| | Windows | Linux | Android (planned) |
+| --- | --- | --- | --- |
+| Engine (via wry) | WebView2 (Blink) | WebKitGTK (WebKit) | Android WebView (Blink) |
+| Window | frameless, custom caption buttons, DWM acrylic/rounded corners | native WM decorations | fullscreen activity |
+| Profile dir | `%LOCALAPPDATA%\chromium-rust` | `$XDG_DATA_HOME/kikya-browser` (`~/.local/share/...`) | app-private storage |
+| Downloads | `%USERPROFILE%\Downloads` | `$XDG_DOWNLOAD_DIR` or `~/Downloads` | MediaStore / SAF |
+| File manager | Explorer | `xdg-open` | intents |
+| Packaging | `KikyaBrowser-Setup.exe`, portable exe | `KikyaBrowser-<v>-linux-x86_64.tar.gz` | APK/AAB |
+| CI | `.github/workflows/release.yml` (windows job) | same workflow (linux job) | future `android.yml` |
+
+## Android roadmap
+
+wry supports Android (it drives `android.webkit.WebView` through JNI), and
+winit provides an Android activity, so the port is mostly glue, not a
+rewrite:
+
+1. Split the desktop binary crate: extract shared shell logic into a
+   library crate, keep `src/main.rs` as the desktop frontend.
+2. Add an `android/` Gradle host app: a Kotlin `Activity` that loads the
+   Rust `.so` (built with `cargo-ndk`) and forwards lifecycle/touch/back
+   events — wry needs a `WebView` created from Java/Kotlin and handed to Rust.
+3. Implement the Android `BrowserEngine` backend: Android WebView instead
+   of child desktop webviews; no tab-freeze via hidden views the same way —
+   hidden tabs can be paused (`WebView.onPause()`) instead.
+4. Touch-first chrome UI: bigger hit targets in `chrome.html`, hide
+   desktop-only affordances (hover close buttons, `Ctrl+wheel` zoom),
+   map the system Back button to page-back / omnibox-blur.
+5. Storage & permissions: `MANAGE`/MediaStore download flow, runtime
+   notification permission for completed downloads, scoped-storage rules.
+
+Until that work starts, Android stays a documented target only — no stub
+app ships in the repo, so nothing half-broken is presented as a build.
