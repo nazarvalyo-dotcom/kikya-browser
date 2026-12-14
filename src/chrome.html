@@ -19,9 +19,16 @@
     --glow4:rgba(0,150,136,.30);--glow5:rgba(255,82,82,.16)}
   body{
     font-family:Roboto,"Segoe UI Variable Text","Segoe UI",system-ui,Arial,sans-serif;color:var(--md-on-surface);user-select:none;
-    background:radial-gradient(900px 520px at 12% -10%,rgba(0,74,119,.55),transparent 60%),radial-gradient(900px 560px at 92% 112%,rgba(84,55,102,.45),transparent 60%),var(--md-surface);
+    background:transparent;
     display:flex;flex-direction:column;
   }
+  /* gradient paints only the top chrome strip; rest of the (taller, popup-open)
+     chrome viewport stays transparent so the page underneath shows through */
+  #bg{position:fixed;top:0;left:0;right:0;height:var(--chrome-top,96px);z-index:-1;pointer-events:none;
+    background:radial-gradient(900px 520px at 12% -10%,rgba(0,74,119,.55),transparent 60%),radial-gradient(900px 560px at 92% 112%,rgba(84,55,102,.45),transparent 60%),var(--md-surface)}
+  body:has(#findbar:not(.hidden)) #bg{height:calc(var(--chrome-top,96px) + 48px)}
+  #panelScrim{position:fixed;inset:0;z-index:39}
+  #panelScrim.hidden{display:none}
   ::selection{background:var(--md-primary);color:var(--md-on-primary)}
   button:focus-visible,.tab:focus-visible{outline:2px solid var(--md-primary);outline-offset:-2px}
   input:focus-visible{outline:none}
@@ -252,7 +259,7 @@
   .tab .x:active{transform:scale(.78)}
   /* v0.3.2 panel motion: exit animation, title slide, richer item cascade */
   #panel{transform-origin:top right}
-  #panel.closing{animation:panelOut .2s var(--md-ease) both}
+  #panel.closing{animation:panelOut var(--panel-out,.2s) var(--md-ease) both}
   @keyframes panelOut{from{opacity:1;transform:translateY(0) scale(1)}to{opacity:0;transform:translateY(-4px) scale(.93)}}
   #panel.open #panelTitle{animation:titleIn .35s var(--md-ease-out) both}
   @keyframes titleIn{from{opacity:0;transform:translateX(-8px)}to{opacity:1;transform:translateX(0)}}
@@ -327,6 +334,7 @@
   }
 </style><style id="customCss"></style></head>
 <body>
+  <div id="bg"></div>
   <div id="tabs">
     <div id="dragspace"></div>
     <div id="caption">
@@ -358,6 +366,7 @@
     <button class="btn" id="findNext" title="Next (Enter)"><svg class="f" viewBox="0 0 24 24"><path d="M12 16l6-6-1.41-1.41L12 13.17l-4.59-4.58L6 10z"/></svg></button>
     <button class="btn" id="findClose" title="Close (Esc)"><svg class="f" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg></button>
   </div>
+  <div id="panelScrim" class="hidden"></div>
   <div id="panel" class="hidden"><div id="panelTitle"></div><div id="panelList"></div></div>
   <div class="edge" id="edgeN" data-dir="North"></div>
   <div class="edge" id="edgeS" data-dir="South"></div>
@@ -367,10 +376,10 @@
   var state = {tabs:[], activeId:null, address:"", canBack:false, canForward:false, loading:false,
                bookmarked:false, bookmarks:[], history:[], downloads:[], maximized:false};
   var panelKind = null, panelFresh = false, starWasOn = false, prevActiveId = null, panelCloseTimer = null, panelIpcTimer = null;
-  var panelExitMs = window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 180;
+  var panelExitMs = window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 200;
   var knownTabs = {}, closingTabs = {}, tabEls = {};
   var reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-  var suppressTabClickUntil = 0, panelExitAnim = null, panelExitSeq = 0, newTabBtn = null;
+  var suppressTabClickUntil = 0, newTabBtn = null;
   var addrDirty = false, addrSuppress = false, tabsSig = '', panelSig = '';
   var tabDrag = null;
   var LANGS = [['','System default'],['en','English'],['uk','Українська'],['ru','Русский'],
@@ -548,7 +557,8 @@
     if(homeEl) homeEl.style.display = t.show_home ? '' : 'none';
     if(bmEl) bmEl.style.display = t.show_bookmarks ? '' : 'none';
     var cs=document.getElementById('customCss'); if(cs) cs.textContent = t.custom_css||'';
-    panelExitMs = t.anim==='off' ? 0 : t.anim==='reduced' ? 60 : (reduceMotion?0:180);
+    panelExitMs = t.anim==='off' ? 0 : t.anim==='reduced' ? 60 : (reduceMotion?0:200);
+  document.body.style.setProperty('--panel-out', panelExitMs+'ms');
   }
   function sendTheme(){
     if(themeSendTimer) clearTimeout(themeSendTimer);
@@ -787,31 +797,8 @@
     var panel=document.getElementById('panel'), list=document.getElementById('panelList'),
         title=document.getElementById('panelTitle');
     if(!panelKind){
-      panelSig='';
-      if(panelCloseTimer){ clearTimeout(panelCloseTimer); panelCloseTimer=null; }
-      if(panelExitAnim){
-        /* exit already running via WAAPI: its finished handler hides the panel */
-      } else if(!panel.classList.contains('hidden') && panel.classList.contains('open') && !reduceMotion && panelExitMs && panel.animate){
-        /* WAAPI exit (0.4.0): compositor-driven fade/zoom out, no setTimeout.
-           finishHide:nulls the anim and hides only if still closed. */
-        function finishHide(){
-          panelExitAnim=null;
-          if(!panelKind){
-            panel.classList.add('hidden'); panel.classList.remove('open'); panel.classList.remove('closing');
-          }
-        }
-        /* drop the entrance .open animation first: its 'both' fill would
-           otherwise override/compete with the WAAPI exit on the container */
-        panel.classList.remove('open');
-        panelExitAnim=panel.animate([
-          {opacity:1, transform:'translateY(0px) scale(1)'},
-          {opacity:0, transform:'translateY(-4px) scale(.93)'}
-        ], {duration:panelExitMs, easing:'cubic-bezier(.2,0,0,1)', fill:'forwards'});
-        if(panelExitAnim && panelExitAnim.finished) panelExitAnim.finished.then(finishHide, finishHide);
-        else finishHide();
-      } else {
-        panel.classList.add('hidden'); panel.classList.remove('open'); panel.classList.remove('closing');
-      }
+      /* closePanel() alone nulls panelKind and drives the CSS exit animation
+         + Rust notification; nothing to do here */
       panelFresh=false;
       return;
     }
@@ -822,13 +809,12 @@
       panelSig = psig;
     }
     list.innerHTML='';
-    /* Opening invalidates any in-flight exit: bump the seq so a stale
-       closePanel() sendClosed() won't fire, and cancel the exit anim. */
-    panelExitSeq++;
-    if(panelExitAnim){ panelExitAnim.cancel(); panelExitAnim=null; }
+    /* Reopening cancels any in-flight close: clear its timer so the stale
+       {panel,open:false} is never sent to Rust. */
     if(panelCloseTimer){ clearTimeout(panelCloseTimer); panelCloseTimer=null; }
     if(panelIpcTimer){ clearTimeout(panelIpcTimer); panelIpcTimer=null; }
     panel.classList.remove('closing');
+    var scrimEl=document.getElementById('panelScrim'); if(scrimEl) scrimEl.classList.remove('hidden');
     panel.classList.toggle('wide', panelKind==='customize');
     panel.classList.remove('hidden');
     if(panelFresh){
@@ -1039,17 +1025,26 @@
   }
   function closePanel(){
     if(!panelKind) return;
-    panelKind=null; renderPanel();
-    /* Notify Rust after the exit animation finishes (WAAPI finished promise,
-       not a timer). If the panel was reopened in the meantime, panelExitSeq
-       changed and this stale send is dropped. */
-    var seq=panelExitSeq, anim=panelExitAnim, sent=false;
-    function sendClosed(){
-      if(sent) return; sent=true;
-      if(seq===panelExitSeq) send({type:'panel', open:false});
+    panelKind=null; panelSig=''; panelFresh=false;
+    var panel=document.getElementById('panel'), scrimEl=document.getElementById('panelScrim');
+    function hideAndNotify(){
+      panelCloseTimer=null;
+      panel.classList.add('hidden'); panel.classList.remove('open'); panel.classList.remove('closing');
+      if(scrimEl) scrimEl.classList.add('hidden');
+      send({type:'panel', open:false});
     }
-    if(anim && anim.finished) anim.finished.then(sendClosed, sendClosed);
-    else sendClosed();
+    if(panelCloseTimer){ clearTimeout(panelCloseTimer); panelCloseTimer=null; }
+    /* CSS exit animation (panelOut, fill both holds the end state); hide +
+       notify Rust when it ends. Reopening clears panelCloseTimer, so a stale
+       close is never sent. panelExitMs is 0 when motion is reduced/off. */
+    if(!panel.classList.contains('hidden') && panel.classList.contains('open') && panelExitMs>0){
+      panel.classList.remove('open');
+      void panel.offsetWidth;
+      panel.classList.add('closing');
+      panelCloseTimer=setTimeout(hideAndNotify, panelExitMs);
+    } else {
+      hideAndNotify();
+    }
   }
   function togglePanel(kind){
     if(panelKind===kind){ closePanel(); return; }
@@ -1058,6 +1053,9 @@
 
   var findBar=document.getElementById('findbar'), findInput=document.getElementById('findInput'),
       findCount=document.getElementById('findCount');
+  /* transparent catcher over the page while a panel is open: click-outside closes it */
+  var panelScrimEl=document.getElementById('panelScrim');
+  if(panelScrimEl) panelScrimEl.onclick=function(){ closePanel(); };
   window.__rustShowFind=function(){
     findBar.classList.remove('hidden'); findInput.focus(); findInput.select();
   };

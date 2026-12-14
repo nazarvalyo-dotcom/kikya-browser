@@ -44,7 +44,7 @@ use winit::{
     window::{Window, WindowAttributes, WindowId},
 };
 #[cfg(windows)]
-use wry::WebViewBuilderExtWindows;
+use wry::{WebViewBuilderExtWindows, WebViewExtWindows};
 use wry::{
     dpi::{LogicalPosition, LogicalSize},
     http::Request,
@@ -880,13 +880,25 @@ struct App {
 }
 
 impl App {
-    fn chrome_height(&self) -> u32 {
-        if self.popup_open {
-            CHROME_H_POPUP.min(self.size.1.saturating_sub(120).max(CHROME_H))
-        } else if self.find_open {
+    /// Height of the permanent chrome strip (tabs + toolbar, +find bar).
+    /// Content WebViews are laid out below this and NEVER move when a popup
+    /// panel opens — the panel is a transparent overlay on top of the page.
+    fn chrome_base_height(&self) -> u32 {
+        if self.find_open {
             CHROME_H_FIND.min(self.size.1.saturating_sub(120).max(CHROME_H))
         } else {
             CHROME_H
+        }
+    }
+
+    /// Chrome WebView *viewport* height: expanded while a popup panel is
+    /// open so the panel can overlay the page area (the WebView is
+    /// transparent there except for the top strip + panel itself).
+    fn chrome_height(&self) -> u32 {
+        if self.popup_open {
+            CHROME_H_POPUP.min(self.size.1.saturating_sub(120).max(CHROME_H))
+        } else {
+            self.chrome_base_height()
         }
     }
 
@@ -898,7 +910,7 @@ impl App {
     }
 
     fn content_height(&self) -> u32 {
-        self.size.1.saturating_sub(self.chrome_height()).max(10)
+        self.size.1.saturating_sub(self.chrome_base_height()).max(10)
     }
 
     fn active_tab(&self) -> Option<&Tab> {
@@ -938,10 +950,30 @@ impl App {
                 ));
             }
         }
-        let content_y = inset + chrome_h;
+        /* Content always sits below the BASE chrome strip: opening a popup
+           panel must not push/shrink the page (panel overlays the page). */
+        let base_h = self.chrome_base_height();
+        let content_y = inset + base_h;
         let content_h = h
             .saturating_sub(content_y + inset)
             .max(10);
+        #[cfg(windows)]
+        if self.popup_open {
+            /* Content WebViews are created after the chrome WebView and may
+               cover it in the overlap region — raise chrome to the top of
+               the sibling z-order so the popup panel is clickable.      */
+            if let Some(chrome) = &self.chrome {
+                let hwnd = chrome.hwnd();
+                unsafe {
+                    let _ = SetWindowPos(
+                        hwnd.0,
+                        (-1isize) as *mut std::ffi::c_void, /* HWND_TOP */
+                        0, 0, 0, 0,
+                        0x0001 | 0x0002, /* SWP_NOSIZE | SWP_NOMOVE */
+                    );
+                }
+            }
+        }
         let active_id = self.active_id;
         for tab in &mut self.tabs {
             let Some(engine) = &tab.engine else { continue };
@@ -1224,7 +1256,7 @@ impl App {
             } else {
                 tab.url.clone()
             };
-            (u, self.chrome_height(), self.size.0, self.content_height())
+            (u, self.chrome_base_height(), self.size.0, self.content_height())
         };
         let Some(window) = self.window.clone() else { return };
         let proxy = self.proxy.clone();
@@ -1929,7 +1961,10 @@ impl ApplicationHandler<AppEvent> for App {
         }
         match chrome_builder
             .with_bounds(Self::rect(0, 0, self.size.0, CHROME_H))
-            .with_transparent(false)
+            /* Transparent: when a popup panel opens the chrome viewport
+               grows over the page area — only the top strip (#bg) and the
+               panel itself paint; the page shows through everywhere else. */
+            .with_transparent(true)
             .with_html(CHROME_HTML)
             .with_ipc_handler(move |req: Request<String>| {
                 let _ = proxy.send_event(AppEvent::Ipc(req.body().clone()));

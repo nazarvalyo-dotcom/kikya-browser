@@ -13,6 +13,7 @@
 ## Fixed
 - **Windowed mode was broken**: in a non-maximized window the tab strip, address bar and caption buttons were clipped away (only the page content was visible). Root cause: the rounded-corner window region was built from `GetWindowRect` *screen* coordinates instead of window-relative ones, so the clipping region was shifted by the window's position on screen. Maximized mode was unaffected. The region is now built in window coordinates, and the tab WebView mount bounds respect the frame inset like the rest of the layout. Verified in both windowed and maximized modes.
 - **Downloads no longer saved as `.bin`**: files downloaded from URLs without an extension used to get a `.bin` suffix. They are now saved under their real (percent-decoded) name with no invented extension.
+- **Popup panels reworked as true overlays**: an earlier 0.4.0 build expanded the chrome area and pushed the page down, leaving an empty gradient window and a panel that vanished on reopen. Panels are now transparent overlays floating above the unmoved page, close with a CSS scale/fade animation, and close on click-outside.
 
 ## Release files
 - `KikyaBrowser-Setup.exe` — installer
