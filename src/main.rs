@@ -967,7 +967,11 @@ impl App {
                 unsafe {
                     let _ = SetWindowPos(
                         hwnd.0,
-                        (-1isize) as *mut std::ffi::c_void, /* HWND_TOP */
+                        /* HWND_TOP == 0 (NULL). -1 would be HWND_TOPMOST,
+                           which is a no-op/failure for CHILD windows — that
+                           silently left chrome below the content WebViews,
+                           so popup panels were drawn but covered. */
+                        std::ptr::null_mut(),
                         0, 0, 0, 0,
                         0x0001 | 0x0002, /* SWP_NOSIZE | SWP_NOMOVE */
                     );
@@ -2263,47 +2267,27 @@ fn apply_rounded_corners(window: &Window, radius: u32) {
             SetWindowRgn(hwnd, std::ptr::null_mut(), 1);
             return;
         }
-        // Radius 0..=1: square. Small radii use DWM system rounding
-        // (~8px on Win11, keeps shadow); larger radii need a region.
-        if radius >= 14 {
-            let _ = set_pref(hwnd, 1); // region does the work
-            let mut rect = RECT {
-                left: 0,
-                top: 0,
-                right: 0,
-                bottom: 0,
-            };
-            if GetWindowRect(hwnd, &mut rect) != 0 {
-                let d = (radius * 2) as i32;
-                // NOTE: region coords are window-relative — GetWindowRect
-                // gives SCREEN coords, so subtract the window origin.
-                // (Passing screen coords shifted the region by the window's
-                // screen position, clipping the top chrome away entirely.)
-                let region = CreateRoundRectRgn(
-                    0,
-                    0,
-                    rect.right - rect.left + 1,
-                    rect.bottom - rect.top + 1,
-                    d,
-                    d,
-                );
-                if !region.is_null() {
-                    SetWindowRgn(hwnd, std::ptr::null_mut(), 1);
-                    SetWindowRgn(hwnd, region, 1); // window owns the region now
-                }
-            }
-            return;
-        }
-        let pref: u32 = if radius == 0 { 1 } else { 2 }; // DONOTROUND | ROUND
-        if set_pref(hwnd, pref) == 0 {
-            SetWindowRgn(hwnd, std::ptr::null_mut(), 1); // clear any stale region
-            return;
-        }
-        // Pre-Win11 fallback: explicit region.
+        // Radius 0: square corners, no clipping.
         if radius == 0 {
+            let _ = set_pref(hwnd, 1); // DWMWCP_DONOTROUND
             SetWindowRgn(hwnd, std::ptr::null_mut(), 1);
             return;
         }
+        // Radius > 0: prefer DWM system rounding (Win11). DWM composes the
+        // corner with anti-aliasing and keeps the drop shadow, unlike a GDI
+        // window region whose edge is a hard staircase — that was the
+        // "pixelated frames" artifact at the default radius. The DWM radius
+        // is system-fixed (~8px), so the Customize slider no longer changes
+        // native corners above that (CSS panel/tab radii unaffected).
+        if set_pref(hwnd, 2) == 0 {
+            // DWMWCP_ROUND accepted (Windows 11+): clear any stale region
+            // left over from an older build/session and let DWM do it.
+            SetWindowRgn(hwnd, std::ptr::null_mut(), 1);
+            return;
+        }
+        // Pre-Win11 fallback only (DWM corner preference unsupported):
+        // explicit GDI region. Aliased, but better than square corners there.
+        let _ = set_pref(hwnd, 1); // region does the work; DWM must not also round
         let mut rect = RECT {
             left: 0,
             top: 0,
