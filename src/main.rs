@@ -35,6 +35,7 @@ use serde_json::{json, Value};
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
+    time::{Duration, Instant},
 };
 use winit::{
     application::ApplicationHandler,
@@ -73,13 +74,19 @@ const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreen
 --disable-breakpad --disable-field-trial-config \
 --disable-sync --disable-default-apps --no-first-run --disable-extensions \
 --disk-cache-size=8388608 --media-cache-size=8388608 \
---renderer-process-limit=3 --no-pings \
+--renderer-process-limit=2 --no-pings \
 --disable-device-discovery-notifications --disable-print-preview --disable-speech-api \
 --disable-hang-monitor --disable-client-side-phishing-detection \
 --js-flags=--max-old-space-size=512";
 /// Perimeter inset (px): WebViews are shrunk by this on every side so an
 /// 8px frame of the top-level window stays clickable for native resizing.
 const FRAME_INSET: u32 = 8;
+/// How many tab renderers stay alive at once (the active tab plus the most
+/// recently used background tabs). Older background tabs are *discarded* —
+/// their WebView is destroyed but title/URL/zoom are kept, and the page is
+/// reloaded from its URL when the tab is activated again (Chrome-style
+/// discarding; tabs are never closed behind the user's back).
+const MAX_LIVE_TABS: usize = 4;
 /// Sanitizes a language code for --lang / navigator override (en, uk, zh-CN…).
 fn sanitize_lang(lang: &str) -> String {
     lang.trim()
@@ -276,6 +283,12 @@ enum AppEvent {
     UpdateFailed,
     /// Installer downloaded to this path: launch it and exit (files unlock).
     UpdateReady(PathBuf),
+    /// Coalesced state push is due (sent by a timer thread ~16 ms after
+    /// the first `push_state` in a burst).
+    FlushState,
+    /// Debounced disk saves are due (sent by a timer thread ~250 ms after
+    /// the first save request in a burst).
+    FlushSaves,
 }
 
 // ===================== Data model =====================
@@ -305,9 +318,9 @@ struct Session {
 }
 
 /// Tab. `engine = Some(..)` — live (frozen when inactive) WebView:
-/// page is not reloaded on switch. `engine = None` — only
-/// a session-restored tab not opened yet in this run
-/// (lazy-loaded on first activation).
+/// page is not reloaded on switch. `engine = None` — not mounted in
+/// this run: either a session-restored tab not opened yet, or a tab
+/// discarded by the LRU limiter (reloaded from its URL on activation).
 struct Tab {
     id: u64,
     title: String,
@@ -317,6 +330,8 @@ struct Tab {
     zoom: f32,
     /// Last (visible, x, y, w, h) sent to the engine — layout skips no-op calls.
     last_bounds: Option<(bool, i32, i32, u32, u32)>,
+    /// Last create/activate/navigate moment — drives LRU renderer discarding.
+    last_used: Instant,
 }
 
 /// Persisted preferences (profile/settings.json).
@@ -325,6 +340,147 @@ struct Settings {
     /// Site language code ("" = system default).
     #[serde(default)]
     lang: String,
+    /// Appearance / customization (0.4.0). Missing in old files = Midnight defaults.
+    #[serde(default)]
+    theme: Theme,
+}
+
+/// User appearance settings (Menu → Customize appearance). The default is the
+/// "Midnight" preset. Sent to the chrome UI as part of the state JSON and
+/// applied there via CSS variables; persisted in settings.json.
+#[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
+struct Theme {
+    /// "dark" | "light"
+    #[serde(default = "theme_scheme_dark")]
+    scheme: String,
+    /// Primary accent colour, "#rrggbb".
+    #[serde(default = "theme_accent")]
+    accent: String,
+    /// Secondary (gradient) accent colour, "#rrggbb".
+    #[serde(default = "theme_accent2")]
+    accent2: String,
+    /// Base background surface colour, "#rrggbb".
+    #[serde(default = "theme_surface")]
+    surface: String,
+    /// Glass panel opacity, 5..=100 (%).
+    #[serde(default = "theme_glass_alpha")]
+    glass_alpha: u32,
+    /// Glass backdrop blur radius, 0..=40 (px).
+    #[serde(default = "theme_glass_blur")]
+    glass_blur: u32,
+    /// Window/panel corner radius, 0..=40 (px).
+    #[serde(default = "theme_radius")]
+    radius: u32,
+    /// Tab corner radius, 0..=24 (px).
+    #[serde(default = "theme_tab_radius")]
+    tab_radius: u32,
+    /// "compact" | "normal" | "spacious"
+    #[serde(default = "theme_density")]
+    density: String,
+    /// "rounded" | "pill" | "flat"
+    #[serde(default = "theme_tab_style")]
+    tab_style: String,
+    /// UI font family (whitelist in sanitize).
+    #[serde(default = "theme_font_family")]
+    font_family: String,
+    /// UI font size, 11..=18 (px).
+    #[serde(default = "theme_font_size")]
+    font_size: u32,
+    /// "full" | "reduced" | "off"
+    #[serde(default = "theme_anim")]
+    anim: String,
+    #[serde(default = "theme_true")]
+    show_home: bool,
+    #[serde(default = "theme_true")]
+    show_bookmarks: bool,
+    /// User CSS injected into the chrome UI (advanced), capped in sanitize.
+    #[serde(default)]
+    custom_css: String,
+}
+
+fn theme_scheme_dark() -> String { "dark".to_string() }
+fn theme_accent() -> String { "#a8c7fa".to_string() }
+fn theme_accent2() -> String { "#4285f4".to_string() }
+fn theme_surface() -> String { "#131314".to_string() }
+fn theme_glass_alpha() -> u32 { 78 }
+fn theme_glass_blur() -> u32 { 18 }
+fn theme_radius() -> u32 { 22 }
+fn theme_tab_radius() -> u32 { 16 }
+fn theme_density() -> String { "normal".to_string() }
+fn theme_tab_style() -> String { "rounded".to_string() }
+fn theme_font_family() -> String { "Segoe UI".to_string() }
+fn theme_font_size() -> u32 { 14 }
+fn theme_anim() -> String { "full".to_string() }
+fn theme_true() -> bool { true }
+
+impl Default for Theme {
+    fn default() -> Self {
+        Theme {
+            scheme: theme_scheme_dark(),
+            accent: theme_accent(),
+            accent2: theme_accent2(),
+            surface: theme_surface(),
+            glass_alpha: theme_glass_alpha(),
+            glass_blur: theme_glass_blur(),
+            radius: theme_radius(),
+            tab_radius: theme_tab_radius(),
+            density: theme_density(),
+            tab_style: theme_tab_style(),
+            font_family: theme_font_family(),
+            font_size: theme_font_size(),
+            anim: theme_anim(),
+            show_home: true,
+            show_bookmarks: true,
+            custom_css: String::new(),
+        }
+    }
+}
+
+impl Theme {
+    /// Clamp numbers, whitelist enums/fonts, validate hex colours (falling
+    /// back to the Midnight value), cap the custom CSS size. Runs on every
+    /// value coming from the UI or disk so a corrupt settings.json can never
+    /// produce broken styles.
+    fn sanitize_theme(&mut self) {
+        fn hex_ok(s: &str) -> bool {
+            s.len() == 7
+                && s.starts_with('#')
+                && s[1..].chars().all(|c| c.is_ascii_hexdigit())
+        }
+        if !matches!(self.scheme.as_str(), "dark" | "light") {
+            self.scheme = theme_scheme_dark();
+        }
+        if !hex_ok(&self.accent) { self.accent = theme_accent(); }
+        if !hex_ok(&self.accent2) { self.accent2 = theme_accent2(); }
+        if !hex_ok(&self.surface) { self.surface = theme_surface(); }
+        self.glass_alpha = self.glass_alpha.clamp(5, 100);
+        self.glass_blur = self.glass_blur.min(40);
+        self.radius = self.radius.min(40);
+        self.tab_radius = self.tab_radius.min(24);
+        if !matches!(self.density.as_str(), "compact" | "normal" | "spacious") {
+            self.density = theme_density();
+        }
+        if !matches!(self.tab_style.as_str(), "rounded" | "pill" | "flat") {
+            self.tab_style = theme_tab_style();
+        }
+        if !matches!(
+            self.font_family.as_str(),
+            "Segoe UI" | "Arial" | "Verdana" | "Georgia" | "Tahoma" | "Consolas"
+        ) {
+            self.font_family = theme_font_family();
+        }
+        self.font_size = self.font_size.clamp(11, 18);
+        if !matches!(self.anim.as_str(), "full" | "reduced" | "off") {
+            self.anim = theme_anim();
+        }
+        if self.custom_css.len() > 20_000 {
+            let mut end = 20_000;
+            while end > 0 && !self.custom_css.is_char_boundary(end) {
+                end -= 1;
+            }
+            self.custom_css.truncate(end);
+        }
+    }
 }
 
 // ===================== Utilities =====================
@@ -670,8 +826,18 @@ struct App {
     lang: String,
     /// Language at startup (the one passed via --lang); differs after a switch.
     startup_lang: String,
+    /// Appearance / customization (Menu → Customize appearance).
+    theme: Theme,
     /// Last chrome WebView rect — layout skips no-op set_bounds calls.
     last_chrome_rect: Option<(u32, u32, u32, u32)>,
+    /// A coalesced `push_state` flush is already scheduled.
+    state_pending: bool,
+    /// A debounced save flush is already scheduled.
+    saves_pending: bool,
+    dirty_bookmarks: bool,
+    dirty_history: bool,
+    dirty_settings: bool,
+    dirty_session: bool,
 }
 
 impl App {
@@ -762,7 +928,22 @@ impl App {
         }
     }
 
-    fn push_state(&self) {
+    /// Schedule a state push ~one frame later. Bursts of events (navigation
+    /// + title + load + downloads all firing together) collapse into a
+    /// single full-state JSON build + script evaluation instead of many.
+    fn push_state(&mut self) {
+        if self.state_pending {
+            return;
+        }
+        self.state_pending = true;
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(16));
+            let _ = proxy.send_event(AppEvent::FlushState);
+        });
+    }
+
+    fn push_state_now(&self) {
         let Some(chrome) = &self.chrome else { return };
         let active = self.active_tab();
         let bookmarked = active
@@ -800,27 +981,69 @@ impl App {
             "updateState": self.update_state,
             "lang": self.lang,
             "langRestart": self.lang != self.startup_lang,
+            "theme": self.theme,
         });
         if let Ok(js) = serde_json::to_string(&state) {
             let _ = chrome.evaluate_script(&format!("window.__rustSetState({js});"));
         }
     }
 
-    fn save_bookmarks(&self) {
-        save_json(&self.profile.join("bookmarks.json"), &self.bookmarks);
+    /// Debounced saves: mark dirty and schedule one flush ~250 ms later.
+    /// Rapid-fire navigation/history/session churn no longer hits the disk
+    /// synchronously on the event-loop thread.
+    fn schedule_saves(&mut self) {
+        if self.saves_pending {
+            return;
+        }
+        self.saves_pending = true;
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(250));
+            let _ = proxy.send_event(AppEvent::FlushSaves);
+        });
     }
 
-    fn save_history(&self) {
-        save_json(&self.profile.join("history.json"), &self.history);
+    fn save_bookmarks(&mut self) {
+        self.dirty_bookmarks = true;
+        self.schedule_saves();
     }
 
-    fn save_settings(&self) {
-        save_json(
-            &self.profile.join("settings.json"),
-            &Settings {
-                lang: self.lang.clone(),
-            },
-        );
+    fn save_history(&mut self) {
+        self.dirty_history = true;
+        self.schedule_saves();
+    }
+
+    fn save_settings(&mut self) {
+        self.dirty_settings = true;
+        self.schedule_saves();
+    }
+
+    /// Write everything dirty right now (used by the debounced flush and
+    /// synchronously on every exit path so nothing is lost on quit).
+    fn flush_saves_now(&mut self) {
+        self.saves_pending = false;
+        if self.dirty_bookmarks {
+            self.dirty_bookmarks = false;
+            save_json(&self.profile.join("bookmarks.json"), &self.bookmarks);
+        }
+        if self.dirty_history {
+            self.dirty_history = false;
+            save_json(&self.profile.join("history.json"), &self.history);
+        }
+        if self.dirty_settings {
+            self.dirty_settings = false;
+            save_json(
+                &self.profile.join("settings.json"),
+                &Settings {
+                    lang: self.lang.clone(),
+                    theme: self.theme.clone(),
+                },
+            );
+        }
+        if self.dirty_session {
+            self.dirty_session = false;
+            self.write_session();
+        }
     }
 
     /// Switch site language: persist, override navigator.language(s) live on
@@ -846,6 +1069,32 @@ impl App {
                 if let Some(e) = &t.engine {
                     e.reload();
                 }
+            }
+        }
+        self.push_state();
+    }
+
+    /// Apply a new appearance theme from the Customize panel: sanitize,
+    /// persist, push to chrome UI and re-apply the native bits (window
+    /// corner radius + frame brush colour) that CSS cannot reach.
+    fn set_theme(&mut self, raw: &str) {
+        let Ok(mut theme) = serde_json::from_str::<Theme>(raw) else {
+            return;
+        };
+        theme.sanitize_theme();
+        if theme == self.theme {
+            return;
+        }
+        let radius_changed = theme.radius != self.theme.radius;
+        let surface_changed = theme.surface != self.theme.surface;
+        self.theme = theme;
+        self.save_settings();
+        if let Some(w) = &self.window {
+            if surface_changed {
+                apply_frame_brush(w.as_ref(), &self.theme.surface);
+            }
+            if radius_changed {
+                apply_rounded_corners(w.as_ref(), self.theme.radius);
             }
         }
         self.push_state();
@@ -890,7 +1139,12 @@ impl App {
 
     /// Save session (tabs + active) for restore after restart.
     /// Empty tab list = no session (file deleted).
-    fn save_session(&self) {
+    fn save_session(&mut self) {
+        self.dirty_session = true;
+        self.schedule_saves();
+    }
+
+    fn write_session(&self) {
         let path = self.profile.join("session.json");
         // NTP tabs are not saved: a new tab is created automatically after restart.
         let saved: Vec<&Tab> = self
@@ -1035,6 +1289,40 @@ impl App {
             }
         }
     }
+    fn touch_tab(&mut self, id: u64) {
+        if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) {
+            t.last_used = Instant::now();
+        }
+    }
+
+    /// Chrome-style discarding, gentle version: while more than
+    /// `MAX_LIVE_TABS` renderers are alive, unload the least recently used
+    /// background tab's engine (never the active one, never a loading one).
+    /// The tab itself — title, URL, zoom — stays in the tab strip; it just
+    /// reloads from its URL when activated again. This is what keeps RAM
+    /// bounded with many tabs open, without closing anything.
+    fn enforce_live_limit(&mut self) {
+        loop {
+            let live = self.tabs.iter().filter(|t| t.engine.is_some()).count();
+            if live <= MAX_LIVE_TABS {
+                return;
+            }
+            let victim = self
+                .tabs
+                .iter()
+                .filter(|t| {
+                    t.engine.is_some() && Some(t.id) != self.active_id && !t.loading
+                })
+                .min_by_key(|t| t.last_used)
+                .map(|t| t.id);
+            let Some(victim) = victim else { return };
+            if let Some(t) = self.tabs.iter_mut().find(|t| t.id == victim) {
+                t.engine = None;
+                t.last_bounds = None;
+            }
+        }
+    }
+
     /// Activate tab: previous one freezes (hidden but stays
     /// alive — `apply_layout` hides its WebView), target thaws in place
     /// with preserved state. Mount a lazy session-restored tab first time.
@@ -1059,6 +1347,8 @@ impl App {
                 e.focus();
             }
         }
+        self.touch_tab(id);
+        self.enforce_live_limit();
         self.save_session();
         self.push_state();
     }
@@ -1080,10 +1370,12 @@ impl App {
             loading: true,
             zoom: 1.0,
             last_bounds: None,
+            last_used: Instant::now(),
         });
         self.active_id = Some(id);
         self.mount_tab(id);
         self.apply_layout();
+        self.enforce_live_limit();
         self.save_session();
         self.push_state();
         id
@@ -1113,6 +1405,7 @@ impl App {
             // Closing the last tab = quit the app (as in Chrome).
             self.popup_open = false;
             self.save_session();
+            self.flush_saves_now();
             let _ = self.proxy.send_event(AppEvent::Exit);
             return;
         }
@@ -1125,6 +1418,7 @@ impl App {
                 .unwrap();
             self.active_id = Some(next);
             self.mount_tab(next);
+            self.touch_tab(next);
         }
         self.apply_layout();
         self.save_session();
@@ -1136,6 +1430,7 @@ impl App {
         let Some(id) = self.active_id else { return };
         self.mount_tab(id);
         if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
+            tab.last_used = Instant::now();
             tab.loading = true;
             if tab.url == NTP_URL || tab.title.is_empty() {
                 tab.title = host_of(&url);
@@ -1433,6 +1728,11 @@ impl App {
                 let lang = v.get("lang").and_then(Value::as_str).unwrap_or("");
                 self.set_language(lang);
             }
+            Some("set_theme") => {
+                if let Some(t) = v.get("theme") {
+                    self.set_theme(&t.to_string());
+                }
+            }
             Some("resize_window") => {
                 // Fallback edge-drag handles inside chrome (top edge etc.).
                 let dir = v.get("dir").and_then(Value::as_str).unwrap_or("North");
@@ -1546,17 +1846,20 @@ impl ApplicationHandler<AppEvent> for App {
             .with_decorations(false)
             .with_resizable(true)
             .with_min_inner_size(LogicalSize::new(480, 360))
-            // Transparent top-level window: DWM acrylic shows through the
-            // translucent chrome + 8px perimeter frame (pages stay opaque).
-            .with_transparent(true);
+            // Opaque top-level window (0.4.0): the old transparent window
+            // painted BLACK wherever the undocumented acrylic call failed
+            // to show through — corners and the 8px resize frame. Acrylic
+            // now comes from the documented DWM system backdrop, which
+            // works on an opaque window.
+            .with_transparent(false);
         let window = Arc::new(event_loop.create_window(attrs).expect("create window"));
         self.size = {
             let s = window.inner_size().to_logical::<u32>(window.scale_factor());
             (s.width, s.height)
         };
         self.window = Some(window.clone());
-        apply_rounded_corners(window.as_ref());
-        apply_window_acrylic(window.as_ref());
+        apply_rounded_corners(window.as_ref(), self.theme.radius);
+        apply_window_acrylic(window.as_ref(), &self.theme.surface);
 
         // Chrome UI: separate WebView over the window (tabs + Chromium-style address bar).
         let proxy = self.proxy.clone();
@@ -1570,7 +1873,7 @@ impl ApplicationHandler<AppEvent> for App {
         }
         match chrome_builder
             .with_bounds(Self::rect(0, 0, self.size.0, CHROME_H))
-            .with_transparent(true)
+            .with_transparent(false)
             .with_html(CHROME_HTML)
             .with_ipc_handler(move |req: Request<String>| {
                 let _ = proxy.send_event(AppEvent::Ipc(req.body().clone()));
@@ -1605,6 +1908,7 @@ impl ApplicationHandler<AppEvent> for App {
                     loading: false,
                     zoom: if e.zoom > 0.0 { e.zoom } else { 1.0 },
                     last_bounds: None,
+                    last_used: Instant::now(),
                 });
             }
             let active_idx = saved_active.min(self.tabs.len().saturating_sub(1));
@@ -1629,20 +1933,28 @@ impl ApplicationHandler<AppEvent> for App {
                 let mut max_changed = false;
                 if let Some(w) = &self.window {
                     let ls = size.to_logical::<u32>(w.scale_factor());
+                    let sz_changed = (ls.width, ls.height) != self.size;
                     self.size = (ls.width, ls.height);
                     let m = w.is_maximized();
                     if m != self.maximized {
                         self.maximized = m;
                         max_changed = true;
                     }
-                    apply_rounded_corners(w.as_ref());
+                    // Rounding depends only on size/maximized state — skip the
+                    // DWM/region work on duplicate Resized events.
+                    if sz_changed || max_changed {
+                        apply_rounded_corners(w.as_ref(), self.theme.radius);
+                    }
                 }
                 self.apply_layout();
                 if max_changed {
                     self.push_state();
                 }
             }
-            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::CloseRequested => {
+                self.flush_saves_now();
+                event_loop.exit();
+            }
             _ => {}
         }
     }
@@ -1660,6 +1972,7 @@ impl ApplicationHandler<AppEvent> for App {
                 let is_active = self.active_id == Some(id);
                 let mut tab_title = String::new();
                 if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
+                    tab.last_used = Instant::now();
                     tab.url = url.clone();
                     tab.loading = true;
                     if tab.title.is_empty() {
@@ -1689,9 +2002,23 @@ impl ApplicationHandler<AppEvent> for App {
                 if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
                     tab.loading = started;
                 }
+                if !started {
+                    // A finished load may make a background tab discardable.
+                    self.enforce_live_limit();
+                }
                 self.push_state();
             }
-            AppEvent::Exit => event_loop.exit(),
+            AppEvent::FlushState => {
+                self.state_pending = false;
+                self.push_state_now();
+            }
+            AppEvent::FlushSaves => {
+                self.flush_saves_now();
+            }
+            AppEvent::Exit => {
+                self.flush_saves_now();
+                event_loop.exit();
+            }
             AppEvent::NewWindow(url) => {
                 self.create_tab(Some(normalize_url(&url)));
             }
@@ -1724,6 +2051,7 @@ impl ApplicationHandler<AppEvent> for App {
                     let _ = std::process::Command::new(&path).arg("--silent").spawn();
                 }
                 self.save_session();
+                self.flush_saves_now();
                 event_loop.exit();
             }
         }
@@ -1758,10 +2086,10 @@ unsafe extern "system" {
         redraw: i32,
     ) -> i32;
     fn IsZoomed(hwnd: *mut std::ffi::c_void) -> i32;
-    // SetWindowCompositionAttribute is not exported by the MSVC SDK import
-    // library, so it is loaded dynamically (see apply_window_acrylic).
-    fn LoadLibraryW(name: *const u16) -> *mut std::ffi::c_void;
-    fn GetProcAddress(module: *mut std::ffi::c_void, name: *const u8) -> *mut std::ffi::c_void;
+    // Dark class background brush: paints the 8px resize frame / corners
+    // in the theme surface colour instead of the default black.
+    fn SetClassLongPtrW(hwnd: *mut std::ffi::c_void, index: i32, value: isize) -> isize;
+    fn CreateSolidBrush(color: u32) -> *mut std::ffi::c_void;
     fn SetWindowSubclass(
         hwnd: *mut std::ffi::c_void,
         proc_: Option<unsafe extern "system" fn(*mut std::ffi::c_void, u32, usize, isize, usize, usize) -> usize>,
@@ -1801,23 +2129,6 @@ struct POINT {
 
 #[cfg(windows)]
 #[repr(C)]
-struct ACCENT_POLICY {
-    accent_state: u32,
-    accent_flags: u32,
-    gradient_color: u32, // AARRGGBB
-    animation_id: u32,
-}
-
-#[cfg(windows)]
-#[repr(C)]
-struct WINCOMPATTRDATA {
-    attribute: u32, // 19 = WCA_ACCENT_POLICY
-    data: *mut std::ffi::c_void,
-    size_of_data: usize,
-}
-
-#[cfg(windows)]
-#[repr(C)]
 struct RECT {
     left: i32,
     top: i32,
@@ -1825,7 +2136,7 @@ struct RECT {
     bottom: i32,
 }
 
-fn apply_rounded_corners(window: &Window) {
+fn apply_rounded_corners(window: &Window, radius: u32) {
     #[cfg(windows)]
     unsafe {
         use std::ffi::c_void;
@@ -1837,17 +2148,57 @@ fn apply_rounded_corners(window: &Window) {
             return;
         };
         let hwnd = win32.hwnd.get() as *mut c_void;
-        let preference: u32 = 2; // DWMWCP_ROUND
-        let hr = DwmSetWindowAttribute(
-            hwnd,
-            33, // DWMWA_WINDOW_CORNER_PREFERENCE
-            &preference as *const u32 as *const c_void,
-            4,
-        );
-        if hr == 0 {
-            return; // Windows 11: DWM handles rounding (and maximize) itself.
+        fn set_pref(hwnd: *mut c_void, p: u32) -> i32 {
+            // SAFETY: caller passes a valid HWND from HasWindowHandle.
+            unsafe {
+                DwmSetWindowAttribute(
+                    hwnd,
+                    33, // DWMWA_WINDOW_CORNER_PREFERENCE
+                    &p as *const u32 as *const c_void,
+                    4,
+                )
+            }
         }
         if IsZoomed(hwnd) != 0 {
+            // Maximized: square corners, no region clipping.
+            let _ = set_pref(hwnd, 1); // DWMWCP_DONOTROUND
+            SetWindowRgn(hwnd, std::ptr::null_mut(), 1);
+            return;
+        }
+        // Radius 0..=1: square. Small radii use DWM system rounding
+        // (~8px on Win11, keeps shadow); larger radii need a region.
+        if radius >= 14 {
+            let _ = set_pref(hwnd, 1); // region does the work
+            let mut rect = RECT {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            };
+            if GetWindowRect(hwnd, &mut rect) != 0 {
+                let d = (radius * 2) as i32;
+                let region = CreateRoundRectRgn(
+                    rect.left,
+                    rect.top,
+                    rect.right + 1,
+                    rect.bottom + 1,
+                    d,
+                    d,
+                );
+                if !region.is_null() {
+                    SetWindowRgn(hwnd, std::ptr::null_mut(), 1);
+                    SetWindowRgn(hwnd, region, 1); // window owns the region now
+                }
+            }
+            return;
+        }
+        let pref: u32 = if radius == 0 { 1 } else { 2 }; // DONOTROUND | ROUND
+        if set_pref(hwnd, pref) == 0 {
+            SetWindowRgn(hwnd, std::ptr::null_mut(), 1); // clear any stale region
+            return;
+        }
+        // Pre-Win11 fallback: explicit region.
+        if radius == 0 {
             SetWindowRgn(hwnd, std::ptr::null_mut(), 1);
             return;
         }
@@ -1858,16 +2209,17 @@ fn apply_rounded_corners(window: &Window) {
             bottom: 0,
         };
         if GetWindowRect(hwnd, &mut rect) != 0 {
-            // +1 on right/bottom: region bounds are exclusive; 28px ellipse = 14px radius.
+            let d = (radius * 2).max(2) as i32;
             let region = CreateRoundRectRgn(
                 rect.left,
                 rect.top,
                 rect.right + 1,
                 rect.bottom + 1,
-                28,
-                28,
+                d,
+                d,
             );
             if !region.is_null() {
+                SetWindowRgn(hwnd, std::ptr::null_mut(), 1);
                 SetWindowRgn(hwnd, region, 1); // window owns the region now
             }
         }
@@ -1932,10 +2284,50 @@ unsafe extern "system" fn resize_subclass_proc(
 }
 
 // Whole-window acrylic blur + native resize for the frameless window.
-// Acrylic applies to the whole top-level window; opaque WebView children
-// cover most of it, so it shows through the translucent chrome and the
-// 8px perimeter frame (window drag/resize area).
-fn apply_window_acrylic(window: &Window) {
+// Acrylic comes from the *documented* DWM system backdrop
+// (DWMWA_SYSTEMBACKDROP_TYPE = DWMSBT_MAINWINDOW), which works on an
+// opaque window — unlike the old undocumented SetWindowCompositionAttribute
+// hack paired with a transparent window, which silently failed and showed
+// BLACK corners/frame. The class background brush is painted the theme
+// surface colour so the 8px perimeter frame can never show black either.
+/// Repaint the perimeter frame strip in the theme surface colour so it can
+/// never show black. Parses `#rrggbb` → COLORREF (0x00BBGGRR); the brush is
+/// intentionally leaked for the process lifetime (old ones leak on re-theme,
+/// negligible). Called at creation and whenever the surface colour changes.
+fn apply_frame_brush(window: &Window, surface_hex: &str) {
+    #[cfg(windows)]
+    unsafe {
+        use std::ffi::c_void;
+        use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        let Ok(handle) = window.window_handle() else {
+            return;
+        };
+        let RawWindowHandle::Win32(win32) = handle.as_raw() else {
+            return;
+        };
+        let hwnd = win32.hwnd.get() as *mut c_void;
+        let parse = |s: &str| -> Option<u32> {
+            let h = s.strip_prefix('#')?;
+            if h.len() != 6 {
+                return None;
+            }
+            let r = u32::from_str_radix(h.get(0..2)?, 16).ok()?;
+            let g = u32::from_str_radix(h.get(2..4)?, 16).ok()?;
+            let b = u32::from_str_radix(h.get(4..6)?, 16).ok()?;
+            Some(r | (g << 8) | (b << 16))
+        };
+        let colorref = parse(surface_hex).unwrap_or(0x0014_1313);
+        // Dark class background brush (GCLP_HBRBACKGROUND = -10).
+        let brush = CreateSolidBrush(colorref);
+        if !brush.is_null() {
+            SetClassLongPtrW(hwnd, -10, brush as isize);
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = (window, surface_hex);
+}
+
+fn apply_window_acrylic(window: &Window, surface_hex: &str) {
     #[cfg(windows)]
     unsafe {
         use std::ffi::c_void;
@@ -1956,31 +2348,18 @@ fn apply_window_acrylic(window: &Window) {
         // SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER
         SetWindowPos(hwnd, std::ptr::null_mut(), 0, 0, 0, 0, 0x0020 | 0x0002 | 0x0001 | 0x0004);
         SetWindowSubclass(hwnd, Some(resize_subclass_proc), 1, 0);
-        // DWM acrylic: ACCENT_ENABLE_ACRYLICBLURBEHIND (undocumented
-        // SetWindowCompositionAttribute, WCA_ACCENT_POLICY = 19).
-        let mut accent = ACCENT_POLICY {
-            accent_state: 4,
-            accent_flags: 2,
-            gradient_color: 0xA6121318, // AARRGGBB dark translucent tint
-            animation_id: 0,
-        };
-        let mut data = WINCOMPATTRDATA {
-            attribute: 19,
-            data: &mut accent as *mut ACCENT_POLICY as *mut c_void,
-            size_of_data: std::mem::size_of::<ACCENT_POLICY>(),
-        };
-        // SetWindowCompositionAttribute is undocumented and missing from the
-        // SDK import library — resolve it at runtime via GetProcAddress.
-        let user32_name: Vec<u16> = "user32.dll\0".encode_utf16().collect();
-        let user32 = LoadLibraryW(user32_name.as_ptr());
-        if !user32.is_null() {
-            let proc = GetProcAddress(user32, b"SetWindowCompositionAttribute\0".as_ptr());
-            if !proc.is_null() {
-                let set_wca: unsafe extern "system" fn(*mut c_void, *mut WINCOMPATTRDATA) -> i32 =
-                    std::mem::transmute(proc);
-                set_wca(hwnd, &mut data);
-            }
-        }
+        // Frame strip brush in the theme surface colour (see apply_frame_brush).
+        apply_frame_brush(window, surface_hex);
+        // Documented DWM system backdrop: DWMSBT_MAINWINDOW (2) = acrylic
+        // blur behind the window. Fails harmlessly pre-Win11 (then the dark
+        // brush/opaque chrome simply show — never black).
+        let backdrop: u32 = 2;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            38, // DWMWA_SYSTEMBACKDROP_TYPE
+            &backdrop as *const u32 as *const c_void,
+            4,
+        );
     }
     #[cfg(not(windows))]
     let _ = window;
@@ -2046,7 +2425,8 @@ fn main() {
     let history: Vec<Entry> = load_json(&profile.join("history.json"));
     // Previous session: tabs restore lazily (only the active one mounts immediately).
     let session: Option<Session> = load_json(&profile.join("session.json"));
-    let settings: Settings = load_json(&profile.join("settings.json"));
+    let mut settings: Settings = load_json(&profile.join("settings.json"));
+    settings.theme.sanitize_theme();
     let lang = sanitize_lang(&settings.lang);
     let (initial_tabs, initial_active) = match session {
         Some(s) if !s.tabs.is_empty() => (s.tabs, s.active),
@@ -2087,7 +2467,14 @@ fn main() {
         update_state: "checking".into(),
         lang: lang.clone(),
         startup_lang: lang,
+        theme: settings.theme,
         last_chrome_rect: None,
+        state_pending: false,
+        saves_pending: false,
+        dirty_bookmarks: false,
+        dirty_history: false,
+        dirty_settings: false,
+        dirty_session: false,
     };
     spawn_update_check(app.proxy.clone());
     event_loop.run_app(&mut app).expect("run event loop");
