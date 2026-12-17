@@ -1,6 +1,6 @@
 [package]
 name = "chromium-rust"
-version = "0.5.0"
+version = "0.7.0"
 edition = "2024"
 
 [dependencies]
@@ -13,6 +13,16 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1.18"
+
+# Direct WebView2/COM access: SmartScreen reputation setting, hidden-tab
+# suspension, and native window reparenting for tab tear-off.
+[target.'cfg(windows)'.dependencies]
+webview2-com = "0.39"
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_System_Com",
+    "Win32_UI_WindowsAndMessaging",
+] }
 
 # wry draws its webviews through GTK on Linux; we call gtk::init() ourselves
 # (wry requires it before any WebView/WebContext) and pump the GTK loop from

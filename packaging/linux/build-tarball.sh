@@ -11,8 +11,8 @@ cd "$ROOT"
 VERSION="$(sed -n 's/^version[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' Cargo.toml | head -n1)"
 [ -n "$VERSION" ] || { echo "could not read version from Cargo.toml" >&2; exit 1; }
 
-echo "==> cargo build --release"
-cargo build --release
+echo "==> cargo build --release --locked"
+cargo build --release --locked
 
 STAGE="release/kikya-browser-$VERSION-linux-x86_64"
 rm -rf "$STAGE"
@@ -32,7 +32,8 @@ then launch "Kikya Browser" from your application menu, or run:
   kikya-browser [URL]
 
 Requirements: WebKitGTK 4.1 runtime libraries (libwebkit2gtk-4.1-0),
-GTK 3. Most distros ship them; on Debian/Ubuntu:
+GTK 3, and an X11 display (Wayland sessions need XWayland). Most distros
+ship them; on Debian/Ubuntu:
   sudo apt install libwebkit2gtk-4.1-0 libgtk-3-0
 
 Profile & data: \$XDG_DATA_HOME/kikya-browser (default ~/.local/share/kikya-browser)

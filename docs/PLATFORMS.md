@@ -1,20 +1,27 @@
 # Platforms
 
 Kikya Browser is **one codebase, two desktop builds** today, with Android
-as the planned third target. Platform differences are isolated behind
-`#[cfg(...)]` blocks in `src/main.rs`; everything else (tabs, omnibox,
-bookmarks, history, downloads, zoom, find, chrome UI in `src/chrome.html`)
-is shared.
+as the planned third target. Platform differences are isolated in the
+dedicated modules (`src/platform.rs`, `src/engine.rs`, `src/popup.rs`,
+`src/storage.rs`) with small `#[cfg(...)]` hooks in `src/main.rs` and
+`src/app.rs`; everything else (tabs, omnibox, bookmarks, history, downloads,
+zoom, find, panels, theme UI in `src/chrome.html`) is shared.
 
 | | Windows | Linux | Android (planned) |
 | --- | --- | --- | --- |
 | Engine (via wry) | WebView2 (Blink) | WebKitGTK (WebKit) | Android WebView (Blink) |
-| Window | frameless, custom caption buttons, DWM acrylic/rounded corners | native WM decorations | fullscreen activity |
+| Window | frameless, custom caption buttons, DWM acrylic/rounded corners | native WM decorations (X11 / XWayland) | fullscreen activity |
 | Profile dir | `%LOCALAPPDATA%\chromium-rust` | `$XDG_DATA_HOME/kikya-browser` (`~/.local/share/...`) | app-private storage |
 | Downloads | `%USERPROFILE%\Downloads` | `$XDG_DOWNLOAD_DIR` or `~/Downloads` | MediaStore / SAF |
 | File manager | Explorer | `xdg-open` | intents |
 | Packaging | `KikyaBrowser-Setup.exe`, portable exe | `KikyaBrowser-<v>-linux-x86_64.tar.gz` | APK/AAB |
 | CI | `.github/workflows/release.yml` (windows job) | same workflow (linux job) | future `android.yml` |
+
+**Linux display requirement:** the transparent chrome container uses an X11
+RGBA visual and winit's X11 backend, so Linux builds need an X11 session or
+XWayland (`DISPLAY` set). On a Wayland desktop XWayland is normally enabled
+by the compositor; a pure Wayland session without XWayland is not supported
+yet.
 
 ## Android roadmap
 
