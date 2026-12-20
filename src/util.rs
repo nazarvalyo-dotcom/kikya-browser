@@ -367,32 +367,32 @@ pub(crate) fn ntp_html(
     theme: &Theme,
     cfg: &Config,
 ) -> String {
-    let surface = parse_hex(&theme.surface).unwrap_or((19, 19, 20));
-    let accent = parse_hex(&theme.accent).unwrap_or((168, 199, 250));
+    let surface = parse_hex(&theme.surface).unwrap_or((19, 18, 25));
+    let accent = parse_hex(&theme.accent).unwrap_or((184, 166, 255));
     let dark_surface = rel_lum(surface) < 0.35;
     let surface_css = html_escape(&theme.surface);
     let accent_css = html_escape(&theme.accent);
     let accent2_css = html_escape(&theme.accent2);
-    let on_text = if dark_surface { "#f1f3f4" } else { "#17181c" };
+    let on_text = if dark_surface { "#f2f0f7" } else { "#17161d" };
     let muted = if dark_surface {
-        "rgba(241,243,244,.58)"
+        "rgba(242,240,247,.60)"
     } else {
-        "rgba(23,24,28,.56)"
+        "rgba(23,22,29,.58)"
     };
     let faint = if dark_surface {
-        "rgba(241,243,244,.36)"
+        "rgba(242,240,247,.38)"
     } else {
-        "rgba(23,24,28,.38)"
+        "rgba(23,22,29,.40)"
     };
     let card = if dark_surface {
-        "rgba(255,255,255,.045)"
+        "rgba(255,255,255,.038)"
     } else {
-        "rgba(0,0,0,.032)"
+        "rgba(0,0,0,.028)"
     };
     let card_hover = if dark_surface {
-        "rgba(255,255,255,.085)"
+        "rgba(255,255,255,.075)"
     } else {
-        "rgba(0,0,0,.06)"
+        "rgba(0,0,0,.055)"
     };
     let border_a = 0.035 + (theme.border_strength as f32 / 100.0) * 0.09;
     let border = if dark_surface {
@@ -414,25 +414,25 @@ pub(crate) fn ntp_html(
             c = glow_pct(if dark_surface { 10.0 } else { 7.0 }),
         ),
         _ => format!(
-            "radial-gradient(1100px 560px at 12% -12%, color-mix(in srgb, var(--accent2) {a}%, transparent), transparent 62%),\
-             radial-gradient(980px 540px at 92% 112%, color-mix(in srgb, var(--accent) {b}%, transparent), transparent 60%),\
+            "radial-gradient(1000px 540px at 10% -10%, color-mix(in srgb, var(--accent2) {a}%, transparent), transparent 64%),\
+             radial-gradient(900px 500px at 94% 112%, color-mix(in srgb, var(--accent) {b}%, transparent), transparent 62%),\
              var(--surface)",
-            a = glow_pct(if dark_surface { 16.0 } else { 10.0 }),
-            b = glow_pct(if dark_surface { 11.0 } else { 8.0 }),
+            a = glow_pct(if dark_surface { 14.0 } else { 9.0 }),
+            b = glow_pct(if dark_surface { 9.0 } else { 7.0 }),
         ),
     };
     let font = html_escape(&theme.font_family);
     let field = if dark_surface {
-        "rgba(255,255,255,.055)"
+        "rgba(255,255,255,.048)"
     } else {
-        "rgba(0,0,0,.04)"
+        "rgba(0,0,0,.036)"
     };
     let field_focus = if dark_surface {
-        "rgba(255,255,255,.085)"
+        "rgba(255,255,255,.078)"
     } else {
-        "rgba(0,0,0,.055)"
+        "rgba(0,0,0,.052)"
     };
-    let on_accent = if rel_lum(accent) > 0.45 { "#0d1420" } else { "#ffffff" };
+    let on_accent = if rel_lum(accent) > 0.42 { "#15111f" } else { "#ffffff" };
     let scheme = if dark_surface { "dark" } else { "light" };
 
     let mut shortcuts: Vec<(&Entry, String)> = Vec::new();
@@ -570,50 +570,54 @@ pub(crate) fn ntp_html(
   --accent:{accent_css};--accent2:{accent2_css};--on-accent:{on_accent};}}
 *{{box-sizing:border-box}}
 html,body{{height:100%}}
-body{{margin:0;background:{background_css};
-  color:var(--on);font-family:"{font}","Segoe UI Variable Text",system-ui,-apple-system,"Helvetica Neue",Arial,sans-serif;
-  -webkit-font-smoothing:antialiased;display:flex;justify-content:center;overflow-y:auto}}
-.page{{width:min(720px,100% - 48px);padding:clamp(48px,11vh,108px) 0 48px;display:flex;flex-direction:column}}
-.brand{{display:flex;align-items:center;gap:9px;font-size:14px;font-weight:650;letter-spacing:.01em;color:var(--muted);margin-bottom:26px}}
-.mark{{width:22px;height:22px;border-radius:7px;background:linear-gradient(145deg,var(--accent),var(--accent2));display:inline-flex;align-items:center;justify-content:center;color:var(--on-accent);font-size:12px;font-weight:800;line-height:1;box-shadow:0 2px 8px color-mix(in srgb,var(--accent2) 35%,transparent)}}
-.hello{{margin:0 0 4px;font-size:13px;color:var(--muted);font-weight:500}}
-h1{{margin:0 0 24px;font-size:clamp(26px,3.6vw,34px);line-height:1.15;letter-spacing:-.025em;font-weight:640}}
-.search{{display:flex;align-items:center;gap:10px;height:54px;padding:0 8px 0 18px;border-radius:27px;
-  background:var(--field);border:1px solid var(--border);
-  box-shadow:0 1px 2px rgba(0,0,0,.06),0 10px 30px rgba(0,0,0,.10);
+body{{margin:0;background:{background_css};color:var(--on);
+  font-family:"{font}","Segoe UI Variable Text",system-ui,-apple-system,"Helvetica Neue",Arial,sans-serif;
+  -webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility;
+  display:flex;justify-content:center;overflow-y:auto}}
+.page{{width:min(760px,100% - 48px);padding:clamp(44px,10vh,96px) 0 44px;display:flex;flex-direction:column}}
+.brand{{display:flex;align-items:center;gap:10px;font-size:13.5px;font-weight:650;letter-spacing:.015em;color:var(--muted);margin-bottom:30px}}
+.mark{{width:26px;height:26px;border-radius:8px;background:linear-gradient(140deg,var(--accent),var(--accent2));display:inline-flex;align-items:center;justify-content:center;color:var(--on-accent);font-size:13px;font-weight:800;line-height:1;box-shadow:inset 0 1px 0 rgba(255,255,255,.28),0 4px 14px color-mix(in srgb,var(--accent2) 32%,transparent)}}
+.hello{{margin:0 0 6px;font-size:13px;color:var(--muted);font-weight:500;letter-spacing:.005em}}
+h1{{margin:0 0 26px;font-size:clamp(28px,3.8vw,38px);line-height:1.12;letter-spacing:-.03em;font-weight:660}}
+.search{{display:flex;align-items:center;gap:10px;height:58px;padding:0 8px 0 18px;border-radius:16px;
+  background:linear-gradient(180deg,color-mix(in srgb,var(--on) 3%,transparent),transparent),var(--field);
+  border:1px solid var(--border);
+  box-shadow:inset 0 1px 0 color-mix(in srgb,var(--on) 6%,transparent),0 1px 2px rgba(0,0,0,.08),0 14px 36px rgba(0,0,0,.14);
   transition:background .18s ease,border-color .18s ease,box-shadow .18s ease}}
-.search:focus-within{{background:var(--field-focus);border-color:color-mix(in srgb,var(--accent) 65%,var(--border));
-  box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 20%,transparent),0 12px 34px rgba(0,0,0,.14)}}
-.search svg{{width:19px;height:19px;flex:0 0 auto;fill:none;stroke:var(--muted);stroke-width:2;stroke-linecap:round}}
-.search input{{flex:1;min-width:0;height:100%;border:none;outline:none;background:transparent;color:var(--on);font:inherit;font-size:16px;caret-color:var(--accent)}}
+.search:focus-within{{background:linear-gradient(180deg,color-mix(in srgb,var(--on) 4%,transparent),transparent),var(--field-focus);
+  border-color:color-mix(in srgb,var(--accent) 68%,var(--border));
+  box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 18%,transparent),inset 0 1px 0 color-mix(in srgb,var(--on) 7%,transparent),0 16px 40px rgba(0,0,0,.18)}}
+.search svg{{width:19px;height:19px;flex:0 0 auto;fill:none;stroke:var(--muted);stroke-width:1.9;stroke-linecap:round}}
+.search input{{flex:1;min-width:0;height:100%;border:none;outline:none;background:transparent;color:var(--on);font:inherit;font-size:15.5px;caret-color:var(--accent)}}
 .search input::placeholder{{color:var(--faint)}}
-.search .go{{flex:0 0 auto;border:none;border-radius:20px;height:38px;padding:0 18px;background:var(--accent);color:var(--on-accent);
-  font:inherit;font-size:13.5px;font-weight:650;cursor:pointer;transition:filter .15s ease,transform .12s ease}}
-.search .go:hover{{filter:brightness(1.06)}}
+.search .go{{flex:0 0 auto;border:none;border-radius:11px;height:40px;padding:0 19px;background:var(--accent);color:var(--on-accent);
+  font:inherit;font-size:13.5px;font-weight:650;cursor:pointer;box-shadow:inset 0 1px 0 rgba(255,255,255,.22),0 2px 8px color-mix(in srgb,var(--accent2) 28%,transparent);
+  transition:filter .15s ease,transform .12s ease}}
+.search .go:hover{{filter:brightness(1.05)}}
 .search .go:active{{transform:scale(.97)}}
-.tiles{{display:grid;grid-template-columns:repeat(auto-fill,minmax(92px,1fr));gap:10px;margin-top:30px}}
+.tiles{{display:grid;grid-template-columns:repeat(auto-fill,minmax(96px,1fr));gap:10px;margin-top:32px}}
 .tile{{appearance:none;border:1px solid transparent;background:transparent;color:var(--on);font:inherit;cursor:pointer;
-  display:flex;flex-direction:column;align-items:center;gap:9px;padding:14px 8px 12px;border-radius:16px;
+  display:flex;flex-direction:column;align-items:center;gap:10px;padding:16px 8px 13px;border-radius:15px;
   transition:background .16s ease,border-color .16s ease,transform .16s ease}}
-.tile:hover{{background:var(--card-hover);border-color:var(--border);transform:translateY(-1px)}}
+.tile:hover{{background:var(--card-hover);border-color:var(--border);transform:translateY(-2px)}}
 .tile:active{{transform:scale(.97)}}
-.tile .badge{{width:44px;height:44px;border-radius:13px;border:1px solid transparent;display:flex;align-items:center;justify-content:center;
-  font-size:17px;font-weight:700;letter-spacing:-.01em;flex:0 0 auto}}
-.tile-name{{width:100%;font-size:12px;line-height:1.3;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:center}}
+.tile .badge{{width:46px;height:46px;border-radius:14px;border:1px solid transparent;display:flex;align-items:center;justify-content:center;
+  font-size:17px;font-weight:700;letter-spacing:-.01em;flex:0 0 auto;box-shadow:inset 0 1px 0 rgba(255,255,255,.18)}}
+.tile-name{{width:100%;font-size:12.5px;line-height:1.3;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:center}}
 .tile:hover .tile-name{{color:var(--on)}}
-.empty-hint{{margin-top:30px;padding:18px 20px;border:1px dashed var(--border);border-radius:16px;color:var(--muted);font-size:13.5px}}
-.sec-title{{font-size:11px;text-transform:uppercase;letter-spacing:.09em;font-weight:650;color:var(--faint);margin:34px 4px 10px}}
-.recent-list{{display:flex;flex-direction:column;gap:2px}}
+.empty-hint{{margin-top:32px;padding:20px 22px;border:1px dashed var(--border);border-radius:15px;color:var(--muted);font-size:13.5px;background:var(--card)}}
+.sec-title{{font-size:10.5px;text-transform:uppercase;letter-spacing:.1em;font-weight:650;color:var(--faint);margin:38px 4px 12px}}
+.recent-list{{display:flex;flex-direction:column;gap:2px;padding:6px;border-radius:16px;background:var(--card);border:1px solid var(--border)}}
 .recent-row{{appearance:none;border:none;background:transparent;color:var(--on);font:inherit;cursor:pointer;text-align:left;
-  display:flex;align-items:center;gap:12px;padding:9px 10px;border-radius:12px;transition:background .14s ease}}
+  display:flex;align-items:center;gap:12px;padding:10px 12px;border-radius:11px;transition:background .14s ease}}
 .recent-row:hover{{background:var(--card-hover)}}
-.recent-dot{{flex:0 0 auto;width:30px;height:30px;border-radius:9px;background:var(--card);border:1px solid var(--border);
+.recent-dot{{flex:0 0 auto;width:32px;height:32px;border-radius:10px;background:var(--field);border:1px solid var(--border);
   display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:700;color:var(--muted)}}
-.recent-main{{min-width:0;display:flex;flex-direction:column;gap:1px}}
-.recent-title{{font-size:13.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:58ch}}
+.recent-main{{min-width:0;display:flex;flex-direction:column;gap:2px}}
+.recent-title{{font-size:13.5px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:58ch}}
 .recent-host{{font-size:11.5px;color:var(--faint);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}}
-.foot{{margin-top:auto;padding-top:38px;font-size:11.5px;color:var(--faint);display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap}}
-kbd{{font:inherit;font-size:10.5px;padding:1px 6px;border-radius:6px;border:1px solid var(--border);background:var(--card);color:var(--muted)}}
+.foot{{margin-top:auto;padding-top:42px;font-size:11.5px;color:var(--faint);display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap}}
+kbd{{font:inherit;font-size:10.5px;padding:2px 7px;border-radius:6px;border:1px solid var(--border);background:var(--card);color:var(--muted)}}
 @media (max-width:520px){{.search .go{{display:none}}}}
 @media (prefers-reduced-motion:reduce){{*{{transition:none!important;animation:none!important}}}}
 </style></head>

@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// User appearance settings (Menu → Customize appearance). The default is the
-/// "Midnight" preset. Sent to the chrome UI as part of the state JSON and
+/// "Premium Violet" preset. Sent to the chrome UI as part of the state JSON and
 /// applied there via CSS variables; persisted in settings.json.
 #[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
 pub(crate) struct Theme {
@@ -87,16 +87,16 @@ pub(crate) struct ThemePreset {
 }
 
 fn theme_scheme_dark() -> String { "dark".to_string() }
-fn theme_accent() -> String { "#a8c7fa".to_string() }
-fn theme_accent2() -> String { "#4285f4".to_string() }
-fn theme_surface() -> String { "#131314".to_string() }
-fn theme_glass_alpha() -> u32 { 78 }
+fn theme_accent() -> String { "#b8a6ff".to_string() }
+fn theme_accent2() -> String { "#7c5cff".to_string() }
+fn theme_surface() -> String { "#131219".to_string() }
+fn theme_glass_alpha() -> u32 { 80 }
 fn theme_glass_blur() -> u32 { 18 }
-fn theme_glass_saturation() -> u32 { 170 }
-fn theme_border_strength() -> u32 { 55 }
-fn theme_shadow_strength() -> u32 { 60 }
-fn theme_radius() -> u32 { 22 }
-fn theme_tab_radius() -> u32 { 16 }
+fn theme_glass_saturation() -> u32 { 145 }
+fn theme_border_strength() -> u32 { 48 }
+fn theme_shadow_strength() -> u32 { 55 }
+fn theme_radius() -> u32 { 18 }
+fn theme_tab_radius() -> u32 { 10 }
 fn theme_density() -> String { "normal".to_string() }
 
 impl Theme {
@@ -166,7 +166,7 @@ impl Default for Theme {
 
 impl Theme {
     /// Clamp numbers, whitelist enums/fonts, validate hex colours (falling
-    /// back to the Midnight value), cap the custom CSS size. Runs on every
+    /// back to the Premium Violet value), cap the custom CSS size. Runs on every
     /// value coming from the UI or disk so a corrupt settings.json can never
     /// produce broken styles.
     pub(crate) fn sanitize_theme(&mut self) {
@@ -245,9 +245,9 @@ impl Theme {
                         let dark = is_dark_surface(&self.surface);
                         if (s == "light" && dark) || (s == "dark" && !dark) {
                             self.surface = if s == "light" {
-                                "#f6f7fb".into()
+                                "#f7f5fc".into()
                             } else {
-                                "#131314".into()
+                                theme_surface()
                             };
                         }
                         self.scheme = s.into();
@@ -341,10 +341,29 @@ impl Theme {
 pub(crate) fn presets() -> Vec<ThemePreset> {
     let mut list = vec![
         ThemePreset {
+            id: "violet",
+            name: "Premium Violet",
+            description: "Deep graphite with muted purple and soft lavender accents",
+            theme: Theme::default(),
+        },
+        ThemePreset {
             id: "midnight",
             name: "Midnight",
             description: "Deep navy glass with a cool blue accent",
-            theme: Theme::default(),
+            theme: Theme {
+                accent: "#a8c7fa".into(),
+                accent2: "#4285f4".into(),
+                surface: "#131314".into(),
+                glass_alpha: 78,
+                glass_blur: 18,
+                glass_saturation: 170,
+                border_strength: 55,
+                shadow_strength: 60,
+                radius: 22,
+                tab_radius: 16,
+                glow_strength: 100,
+                ..Theme::default()
+            },
         },
         ThemePreset {
             id: "ocean",
@@ -537,7 +556,7 @@ pub(crate) fn rel_lum(rgb: (u8, u8, u8)) -> f32 {
 /// True when a surface colour needs light-on-dark ink (derived from actual
 /// luminance, not just the scheme label, so hand-picked colours stay readable).
 pub(crate) fn is_dark_surface(surface: &str) -> bool {
-    rel_lum(parse_hex(surface).unwrap_or((19, 19, 20))) < 0.35
+    rel_lum(parse_hex(surface).unwrap_or((19, 18, 25))) < 0.35
 }
 
 pub(crate) fn mix_rgb(a: (u8, u8, u8), b: (u8, u8, u8), f: f32) -> (u8, u8, u8) {
@@ -569,9 +588,9 @@ fn glow_decl(css: &mut String, name: &str, rgb: (u8, u8, u8), base: f32, gs: f32
 /// swaps textContent and never calculates a single colour.
 pub(crate) fn theme_css(t: &Theme) -> String {
     use std::fmt::Write as _;
-    let surf = parse_hex(&t.surface).unwrap_or((19, 19, 20));
-    let accent = parse_hex(&t.accent).unwrap_or((168, 199, 250));
-    let accent2 = parse_hex(&t.accent2).unwrap_or((66, 133, 244));
+    let surf = parse_hex(&t.surface).unwrap_or((19, 18, 25));
+    let accent = parse_hex(&t.accent).unwrap_or((184, 166, 255));
+    let accent2 = parse_hex(&t.accent2).unwrap_or((124, 92, 255));
     let dark = rel_lum(surf) < 0.35;
     let white = (255u8, 255u8, 255u8);
     let black = (0u8, 0u8, 0u8);
@@ -593,13 +612,15 @@ pub(crate) fn theme_css(t: &Theme) -> String {
     }
     set!("color-scheme", if dark { "dark" } else { "light" });
     set!("--md-primary", &t.accent);
+    set!("--md-secondary", &t.accent2);
+    set!("--accent-2", &t.accent2);
     set!(
         "--md-primary-container",
         &rgb_css(mix_rgb(accent2, surf, if dark { 0.55 } else { 0.72 }))
     );
     set!(
         "--md-on-primary",
-        if rel_lum(accent) > 0.42 { "#0b1626" } else { "#ffffff" }
+        if rel_lum(accent) > 0.42 { "#15111f" } else { "#ffffff" }
     );
     set!("--md-surface", &t.surface);
     set!(
@@ -635,24 +656,24 @@ pub(crate) fn theme_css(t: &Theme) -> String {
         &rgb_css(mix_rgb(surf, ink, if dark { 0.24 } else { 0.18 }))
     );
     let glass_base = if dark {
-        mix_rgb(surf, white, 0.05)
+        mix_rgb(mix_rgb(surf, white, 0.05), accent2, 0.035)
     } else {
         mix_rgb(surf, white, 0.55)
     };
     let tab_base = if dark {
-        mix_rgb(surf, white, 0.28)
+        mix_rgb(mix_rgb(surf, white, 0.10), accent, 0.16)
     } else {
-        mix_rgb(surf, black, 0.10)
+        mix_rgb(mix_rgb(surf, black, 0.04), accent, 0.12)
     };
     let tab_idle = if dark {
-        mix_rgb(surf, white, 0.14)
+        mix_rgb(surf, white, 0.08)
     } else {
-        mix_rgb(surf, black, 0.055)
+        mix_rgb(surf, black, 0.035)
     };
     let tab_hover = if dark {
-        mix_rgb(surf, white, 0.20)
+        mix_rgb(surf, white, 0.13)
     } else {
-        mix_rgb(surf, black, 0.085)
+        mix_rgb(surf, black, 0.06)
     };
     set!(
         "--glass-strip",
@@ -723,15 +744,15 @@ pub(crate) fn theme_css(t: &Theme) -> String {
     set!("--focus-ring", &rgba_str(accent, 0.55));
     set!("--accent-glow", &rgba_str(accent, 0.80));
     let glow_base = if dark {
-        [0.50, 0.34, 0.40, 0.30, 0.16]
+        [0.46, 0.30, 0.34, 0.24, 0.12]
     } else {
-        [0.22, 0.18, 0.22, 0.16, 0.10]
+        [0.20, 0.16, 0.18, 0.12, 0.08]
     };
     glow_decl(&mut css, "--glow1", accent2, glow_base[0], gs);
     glow_decl(&mut css, "--glow2", accent, glow_base[1], gs);
     glow_decl(&mut css, "--glow3", mix_rgb(accent2, accent, 0.5), glow_base[2], gs);
-    glow_decl(&mut css, "--glow4", mix_rgb(accent, (0, 150, 136), 0.35), glow_base[3], gs);
-    glow_decl(&mut css, "--glow5", mix_rgb(accent, (255, 82, 82), 0.25), glow_base[4], gs);
+    glow_decl(&mut css, "--glow4", mix_rgb(accent2, (99, 102, 241), 0.35), glow_base[3], gs);
+    glow_decl(&mut css, "--glow5", mix_rgb(accent, (244, 114, 182), 0.25), glow_base[4], gs);
     let gb = t.glass_blur;
     set!("--blur-strip", &format!("{}px", gb + 8));
     set!("--blur-panel", &format!("{}px", gb + 16));
@@ -754,11 +775,17 @@ pub(crate) fn theme_css(t: &Theme) -> String {
             _ => "200ms",
         }
     );
-    let _ = write!(
-        css,
-        "--font-ui:\"{}\",\"Segoe UI Variable Text\",\"Segoe UI\",system-ui,Arial,sans-serif;",
-        t.font_family
-    );
+    let font_stack = if t.font_family == "Segoe UI" {
+        "\"Segoe UI Variable Text\",\"Segoe UI\",system-ui,Arial,sans-serif".to_string()
+    } else if t.font_family == "system-ui" {
+        "system-ui,\"Segoe UI Variable Text\",\"Segoe UI\",Arial,sans-serif".to_string()
+    } else {
+        format!(
+            "\"{}\",\"Segoe UI Variable Text\",\"Segoe UI\",system-ui,Arial,sans-serif",
+            t.font_family
+        )
+    };
+    let _ = write!(css, "--font-ui:{font_stack};");
     css.push_str("}body{font-family:var(--font-ui);}");
     if !t.show_home {
         css.push_str("#home{display:none}");
@@ -893,8 +920,8 @@ pub(crate) fn customize_panel_html(t: &Theme) -> String {
     );
     out.push_str(&esc(&name));
     out.push_str(
-        "</div></div><button class=\"cz-reset\" type=\"button\" data-preset=\"midnight\" data-keep-css=\"1\" \
-         title=\"Reset appearance to Midnight (keeps custom CSS)\">Reset</button></div></div>",
+        "</div></div><button class=\"cz-reset\" type=\"button\" data-preset=\"violet\" data-keep-css=\"1\" \
+         title=\"Reset appearance to Premium Violet (keeps custom CSS)\">Reset</button></div></div>",
     );
     out.push_str(
         "<div class=\"cz-tabs\"><button class=\"cz-tabbtn on\" type=\"button\" data-cztab=\"look\">Look</button>\
@@ -1164,9 +1191,9 @@ mod tests {
         };
         t.sanitize_theme();
         assert_eq!(t.scheme, "dark");
-        assert_eq!(t.accent, "#a8c7fa");
+        assert_eq!(t.accent, "#b8a6ff");
         assert_eq!(t.accent2, "#abcdef");
-        assert_eq!(t.surface, "#131314");
+        assert_eq!(t.surface, "#131219");
         assert_eq!(t.glass_alpha, 5);
         assert_eq!(t.glass_blur, 40);
         assert_eq!(t.glass_saturation, 100);
@@ -1193,7 +1220,9 @@ mod tests {
     #[test]
     fn presets_are_unique_and_sanitized() {
         let list = presets();
-        assert!(list.len() >= 9);
+        assert!(list.len() >= 10);
+        assert_eq!(list[0].id, "violet");
+        assert_eq!(list[0].theme, Theme::default());
         let mut ids: Vec<&str> = list.iter().map(|p| p.id).collect();
         ids.sort_unstable();
         ids.dedup();
@@ -1216,11 +1245,15 @@ mod tests {
             "show_home":true,"show_bookmarks":true,"custom_css":""}"##;
         let mut t: Theme = serde_json::from_str(old).unwrap();
         t.sanitize_theme();
+        // Explicit legacy values stay intact, so old profiles keep Midnight.
+        assert_eq!(t.accent, "#a8c7fa");
+        assert_eq!(t.surface, "#131314");
+        // Missing fields pick up the new Premium Violet defaults.
         assert_eq!(t.background, "mesh");
         assert_eq!(t.glow_strength, 100);
-        assert_eq!(t.glass_saturation, 170);
-        assert_eq!(t.border_strength, 55);
-        assert_eq!(t.shadow_strength, 60);
+        assert_eq!(t.glass_saturation, 145);
+        assert_eq!(t.border_strength, 48);
+        assert_eq!(t.shadow_strength, 55);
     }
 
     #[test]
@@ -1236,14 +1269,15 @@ mod tests {
         let dark = Theme::default();
         let css = theme_css(&dark);
         assert!(css.contains("color-scheme:dark;"));
-        assert!(css.contains("--md-surface:#131314;"));
-        assert!(css.contains("--md-primary:#a8c7fa;"));
-        assert!(css.contains("--tab-radius:16px;"));
-        let mut light = Theme { scheme: "light".into(), surface: "#f8fafd".into(), ..Theme::default() };
+        assert!(css.contains("--md-surface:#131219;"));
+        assert!(css.contains("--md-primary:#b8a6ff;"));
+        assert!(css.contains("--md-secondary:#7c5cff;"));
+        assert!(css.contains("--tab-radius:10px;"));
+        let mut light = Theme { scheme: "light".into(), surface: "#f7f5fc".into(), ..Theme::default() };
         light.sanitize_theme();
         let lcss = theme_css(&light);
         assert!(lcss.contains("color-scheme:light;"));
-        assert!(lcss.contains("--md-surface:#f8fafd;"));
+        assert!(lcss.contains("--md-surface:#f7f5fc;"));
         assert_ne!(css, lcss);
     }
 
@@ -1252,7 +1286,7 @@ mod tests {
         let mut t = Theme::default();
         assert!(t.apply_patch("scheme", &serde_json::json!("light")));
         assert_eq!(t.scheme, "light");
-        assert_eq!(t.surface, "#f6f7fb");
+        assert_eq!(t.surface, "#f7f5fc");
         assert!(t.apply_patch("surface", &serde_json::json!("#101010")));
         assert_eq!(t.scheme, "dark");
         assert!(t.apply_patch("accent", &serde_json::json!("#ABCDEF")));
@@ -1261,7 +1295,10 @@ mod tests {
         assert!(t.apply_patch("glass_alpha", &serde_json::json!(500)));
         assert_eq!(t.glass_alpha, 100);
         assert!(!t.apply_patch("glass_alpha", &serde_json::json!(500)));
-        assert_eq!(preset_info(&Theme::default()).0, "Midnight");
+        assert_eq!(preset_info(&Theme::default()), ("Premium Violet".to_string(), Some("violet")));
+        let midnight = preset_by_id("midnight").unwrap();
+        assert_eq!(midnight.accent, "#a8c7fa");
+        assert_eq!(midnight.surface, "#131314");
         assert_eq!(preset_by_id("daylight").unwrap().scheme, "light");
     }
 }

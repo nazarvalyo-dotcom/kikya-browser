@@ -81,7 +81,7 @@ pub(crate) struct Settings {
     /// Site language code ("" = system default).
     #[serde(default)]
     pub(crate) lang: String,
-    /// Appearance / customization (0.4.0). Missing in old files = Midnight defaults.
+    /// Appearance / customization (0.4.0). Missing in old files = Premium Violet defaults.
     #[serde(default)]
     pub(crate) theme: Theme,
     /// Per-site zoom levels (host -> scale), like Chrome's zoom settings.

@@ -376,12 +376,12 @@ pub(crate) fn warning_html(url: &str, reason: &str, theme: &Theme, token: &str) 
     let accent = html_escape(&theme.accent);
     let accent2 = html_escape(&theme.accent2);
     let font = html_escape(&theme.font_family);
-    let accent_rgb = crate::theme::parse_hex(&theme.accent).unwrap_or((168, 199, 250));
-    let on_primary = if crate::theme::rel_lum(accent_rgb) > 0.45 { "#0d1420" } else { "#ffffff" };
-    let on = if dark { "#f3f4f6" } else { "#16181d" };
-    let muted = if dark { "rgba(243,244,246,.62)" } else { "rgba(22,24,29,.62)" };
-    let card = if dark { "rgba(255,255,255,.045)" } else { "rgba(0,0,0,.035)" };
-    let border = if dark { "rgba(255,255,255,.12)" } else { "rgba(0,0,0,.12)" };
+    let accent_rgb = crate::theme::parse_hex(&theme.accent).unwrap_or((184, 166, 255));
+    let on_primary = if crate::theme::rel_lum(accent_rgb) > 0.42 { "#15111f" } else { "#ffffff" };
+    let on = if dark { "#f2f0f7" } else { "#17161d" };
+    let muted = if dark { "rgba(242,240,247,.62)" } else { "rgba(23,22,29,.62)" };
+    let card = if dark { "rgba(255,255,255,.04)" } else { "rgba(0,0,0,.03)" };
+    let border = if dark { "rgba(255,255,255,.11)" } else { "rgba(0,0,0,.11)" };
     let url_s = html_escape(url);
     let reason_s = html_escape(reason);
     // Buttons carry their IPC payload as data-ipc; one tiny delegated listener
@@ -405,7 +405,7 @@ body{{margin:0;background:radial-gradient(900px 420px at 12% 0%,color-mix(in srg
 .badge svg{{width:27px;height:27px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}}
 h1{{font-size:26px;line-height:1.2;letter-spacing:-.02em;font-weight:650;margin:0 0 10px}}
 .lead{{color:{muted};font-size:15px;line-height:1.55;margin:0 0 22px;max-width:56ch}}
-.card{{background:{card};border:1px solid {border};border-radius:14px;padding:16px 18px;margin-bottom:24px}}
+.card{{background:{card};border:1px solid {border};border-radius:16px;padding:18px 20px;margin-bottom:24px}}
 .lab{{font-size:11px;text-transform:uppercase;letter-spacing:.08em;color:{muted};margin-bottom:6px}}
 .host{{font-size:14px;font-weight:600;word-break:break-all;margin-bottom:10px}}
 .url{{font-size:12.5px;color:{muted};word-break:break-all;line-height:1.5;font-family:ui-monospace,Consolas,monospace}}
