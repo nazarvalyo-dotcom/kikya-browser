@@ -33,6 +33,48 @@ pub(crate) struct Session {
     pub(crate) active: usize,
 }
 
+/// Builds a restorable session from one window's tabs. Start pages, `data:`
+/// URLs and empty URLs are skipped; `active_pos` is the index in `tabs` of
+/// the active tab (if it is savable), otherwise the first saved tab becomes
+/// active. Returns `None` when nothing is restorable.
+pub(crate) fn session_from_tabs(
+    tabs: impl IntoIterator<Item = (String, String, f32)>,
+    active_pos: Option<usize>,
+) -> Option<Session> {
+    let mut entries: Vec<Entry> = Vec::new();
+    let mut active: Option<usize> = None;
+    for (i, (url, title, zoom)) in tabs.into_iter().enumerate() {
+        if url.is_empty() || url.starts_with("data:") || crate::is_start_url(&url) {
+            continue;
+        }
+        if active_pos == Some(i) && active.is_none() {
+            active = Some(entries.len());
+        }
+        entries.push(Entry { url, title, zoom });
+    }
+    if entries.is_empty() {
+        return None;
+    }
+    let active = active.unwrap_or(0).min(entries.len().saturating_sub(1));
+    Some(Session {
+        tabs: entries,
+        active,
+    })
+}
+
+/// Writes `session.json` for a snapshot, or removes it when the snapshot is
+/// empty. Used both for debounced saves and for the final snapshot captured
+/// before the last window/tab is removed on exit.
+pub(crate) fn write_session_file(profile: &Path, session: Option<&Session>) {
+    let path = profile.join("session.json");
+    match session {
+        Some(s) => save_json(&path, s),
+        None => {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
 /// Persisted preferences (profile/settings.json).
 #[derive(Clone, Serialize, Deserialize, Debug, Default)]
 pub(crate) struct Settings {

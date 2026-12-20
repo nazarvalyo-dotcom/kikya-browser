@@ -103,42 +103,17 @@ fn lang_init_script(lang: &str) -> String {
          Object.defineProperty(navigator,'languages',{{get:()=>[{lang:?}],configurable:true}});"
     )
 }
-/// User-Agent: by default detected from the *actual* installed WebView2
-/// runtime version (not a frozen Chrome/131 string). A custom UA can be set
-/// in config.txt (`user_agent = ...`). The platform token matches the host OS.
-pub(crate) fn resolve_user_agent(override_ua: &str) -> String {
+/// Custom User-Agent from config.txt (`user_agent = ...`). For `auto` (the
+/// default) this returns `None` so the engine keeps its native, internally
+/// consistent UA and client hints (WebView2 `Edg/...` on Windows, WebKitGTK on
+/// Linux). Overriding it with a synthetic Chrome string made `navigator.userAgent`
+/// disagree with `Sec-CH-UA` and triggered extra anti-bot checks.
+pub(crate) fn resolve_user_agent(override_ua: &str) -> Option<String> {
     let custom = override_ua.trim();
-    if !custom.is_empty() && !custom.eq_ignore_ascii_case("auto") {
-        return custom.to_string();
-    }
-    let runtime = wry::webview_version().ok().unwrap_or_default();
-    let major = runtime
-        .split('.')
-        .next()
-        .and_then(|s| s.parse::<u32>().ok())
-        .filter(|v| *v >= 60)
-        .unwrap_or(140);
-    #[cfg(windows)]
-    {
-        format!(
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{major}.0.0.0 Safari/537.36"
-        )
-    }
-    #[cfg(target_os = "linux")]
-    {
-        format!(
-            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{major}.0.0.0 Safari/537.36"
-        )
-    }
-    #[cfg(target_os = "macos")]
-    {
-        format!(
-            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{major}.0.0.0 Safari/537.36"
-        )
-    }
-    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
-    {
-        format!("Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{major}.0.0.0 Safari/537.36")
+    if custom.is_empty() || custom.eq_ignore_ascii_case("auto") {
+        None
+    } else {
+        Some(custom.to_string())
     }
 }
 /// Built-in updater: latest release of this repo on GitHub.
@@ -146,14 +121,20 @@ pub(crate) const RELEASES_LATEST_URL: &str =
     "https://api.github.com/repos/nazarvalyo-dotcom/kikya-browser/releases/latest";
 pub(crate) const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// WebView2 arguments tuned for fast loads with bounded memory.
+/// WebView2 arguments tuned for stability and bounded memory.
 /// wry's defaults disable SmartScreen (`msSmartScreenProtection`), so the
 /// whole feature list is specified here *without* it — SmartScreen stays on
 /// and is additionally enforced through ICoreWebView2Settings8.
-/// Also note: no `--renderer-process-limit` (it forced every site through
-/// two renderers and made pages crawl) and no `--disable-extensions/sync`.
+/// Deliberately avoided:
+/// - `--renderer-process-limit` (forced every site through two renderers and
+///   made pages crawl);
+/// - `--process-per-site` (fragile with site isolation; no real memory win);
+/// - `--js-flags=--max-old-space-size=384` (small V8 heap causes GC thrash and
+///   input lag on heavy sites);
+/// - `--disable-hang-monitor` (hides real hangs instead of recovering);
+/// - `--disable-extensions` / `--disable-sync`.
 #[cfg_attr(not(windows), allow(dead_code))]
-fn browser_args(cfg: &Config, lang: &str) -> String {
+fn browser_args(_cfg: &Config, lang: &str) -> String {
     let mut args = String::from(
         "--disable-features=msWebOOUI,msPdfOOUI,Translate,MediaRouter,OptimizationHints,msEdgeShoppingAssistant,msEdgeCollections,msEdgeSidebarV2 \
 --disable-background-networking --disable-domain-reliability --disable-component-update \
@@ -161,15 +142,9 @@ fn browser_args(cfg: &Config, lang: &str) -> String {
 --disable-default-apps --no-first-run --no-default-browser-check \
 --disk-cache-size=536870912 --media-cache-size=33554432 \
 --no-pings --disable-device-discovery-notifications \
---disable-print-preview --disable-speech-api --disable-hang-monitor \
---autoplay-policy=no-user-gesture-required \
---js-flags=--max-old-space-size=384",
+--disable-print-preview --disable-speech-api \
+--autoplay-policy=no-user-gesture-required",
     );
-    if cfg.memory_saver {
-        // Groups same-site frames into one renderer without starving the
-        // whole browser of processes.
-        args.push_str(" --process-per-site");
-    }
     let lang = sanitize_lang(lang);
     if !lang.is_empty() {
         args.push_str(&format!(" --lang={lang}"));
@@ -201,6 +176,18 @@ pub(crate) fn with_webview_options<'a>(
     {
         let _ = (cfg, lang, ext_path);
         builder
+    }
+}
+
+/// Applies a custom User-Agent only when explicitly configured. With `None`
+/// the engine's native UA (and matching client hints) is kept untouched.
+pub(crate) fn with_user_agent_opt<'a>(
+    builder: WebViewBuilder<'a>,
+    user_agent: Option<&str>,
+) -> WebViewBuilder<'a> {
+    match user_agent {
+        Some(ua) if !ua.is_empty() => builder.with_user_agent(ua),
+        _ => builder,
     }
 }
 
@@ -365,7 +352,8 @@ struct App {
     /// use identical options, so config reloads do not change them mid-run.
     startup_config: Config,
     config_path: PathBuf,
-    user_agent: String,
+    /// Custom User-Agent override; `None` keeps the engine's native UA.
+    user_agent: Option<String>,
     security: Arc<Mutex<SecurityState>>,
     smartscreen_ok: bool,
     ext_dir: PathBuf,
@@ -804,17 +792,145 @@ mod tests {
         ));
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::create_dir_all(&dir);
-        let p = unique_download_path(&dir, "https://x.test/a/rep ort.zip?dl=1");
+        let p = unique_download_path(&dir, "https://x.test/a/rep ort.zip?dl=1", None);
         assert_eq!(p.file_name().unwrap().to_string_lossy(), "rep ort.zip");
-        let p2 = unique_download_path(&dir, "https://x.test/a/rep ort.zip?dl=1");
+        let p2 = unique_download_path(&dir, "https://x.test/a/rep ort.zip?dl=1", None);
         assert_eq!(p2.file_name().unwrap().to_string_lossy(), "rep ort (1).zip");
-        let p = unique_download_path(&dir, "https://x.test/get?id=42");
+        let p = unique_download_path(&dir, "https://x.test/get?id=42", None);
         assert_eq!(p.file_name().unwrap().to_string_lossy(), "get");
-        let p = unique_download_path(&dir, "https://x.test/a/my%20file%20(1).pdf");
+        let p = unique_download_path(&dir, "https://x.test/a/my%20file%20(1).pdf", None);
         assert_eq!(p.file_name().unwrap().to_string_lossy(), "my file (1).pdf");
         assert_eq!(sanitize_file_name("CON.txt"), "CON_.txt");
         assert_eq!(sanitize_file_name("lpt1"), "lpt1_");
         assert_eq!(sanitize_file_name("a\u{0007}b.txt"), "a_b.txt");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn download_keeps_engine_suggested_name_and_extension() {
+        let dir = std::env::temp_dir().join(format!(
+            "chromium-rust-test-dl-suggested-{}-{}",
+            std::process::id(),
+            now_millis()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::create_dir_all(&dir);
+
+        // WebView2 passes the Content-Disposition filename (often with a real
+        // media extension) as the suggested path; it must not be replaced by
+        // an extension-less URL segment such as `/stream/42`.
+        let p = unique_download_path(
+            &dir,
+            "https://cdn.test/stream/42",
+            Some(Path::new(r"C:\Users\me\Downloads\holiday clip.mp4")),
+        );
+        assert_eq!(p.file_name().unwrap().to_string_lossy(), "holiday clip.mp4");
+
+        // A suggested name without an extension borrows the URL extension.
+        let p = unique_download_path(
+            &dir,
+            "https://cdn.test/media/movie.mp4",
+            Some(Path::new(r"C:\Users\me\Downloads\video")),
+        );
+        assert_eq!(p.file_name().unwrap().to_string_lossy(), "video.mp4");
+
+        // Unsafe characters and duplicate names are still handled.
+        let p = unique_download_path(
+            &dir,
+            "https://cdn.test/x",
+            Some(Path::new(r"C:\Users\me\Downloads\bad<name>.mp4")),
+        );
+        assert_eq!(p.file_name().unwrap().to_string_lossy(), "bad_name_.mp4");
+        let p = unique_download_path(
+            &dir,
+            "https://cdn.test/x",
+            Some(Path::new(r"C:\Users\me\Downloads\bad<name>.mp4")),
+        );
+        assert_eq!(
+            p.file_name().unwrap().to_string_lossy(),
+            "bad_name_ (1).mp4"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn user_agent_auto_keeps_native_engine_ua() {
+        assert_eq!(resolve_user_agent("auto"), None);
+        assert_eq!(resolve_user_agent("  AUTO "), None);
+        assert_eq!(resolve_user_agent(""), None);
+        assert_eq!(
+            resolve_user_agent("CustomUA/1.0"),
+            Some("CustomUA/1.0".to_string())
+        );
+    }
+
+    #[test]
+    fn browser_args_avoid_known_lag_flags() {
+        let cfg = Config::default();
+        let args = browser_args(&cfg, "en");
+        assert!(!args.contains("--process-per-site"));
+        assert!(!args.contains("--js-flags"));
+        assert!(!args.contains("--disable-hang-monitor"));
+        assert!(!args.contains("msSmartScreenProtection"));
+        assert!(!args.contains("--renderer-process-limit"));
+        assert!(args.contains("--lang=en"));
+        assert!(browser_args(&cfg, "uk").contains("--lang=uk"));
+    }
+
+    #[test]
+    fn session_snapshot_keeps_tabs_on_last_window_close() {
+        let tabs = vec![
+            ("kikya://newtab".to_string(), "New Tab".to_string(), 1.0),
+            ("https://a.example/".to_string(), "A".to_string(), 1.0),
+            ("https://b.example/".to_string(), "B".to_string(), 1.25),
+        ];
+        // Active tab is https://b.example/ (position 2); the start page and
+        // any data: URL are skipped, so the active index is remapped.
+        let mut with_data = tabs.clone();
+        with_data.insert(
+            1,
+            ("data:text/html,hi".to_string(), "data".to_string(), 1.0),
+        );
+        let session = session_from_tabs(with_data, Some(3)).expect("session");
+        assert_eq!(session.tabs.len(), 2);
+        assert_eq!(session.tabs[0].url, "https://a.example/");
+        assert_eq!(session.tabs[1].url, "https://b.example/");
+        assert_eq!(session.tabs[1].zoom, 1.25);
+        assert_eq!(session.active, 1);
+
+        // If the active tab is a start page, the first saved tab is active.
+        let session = session_from_tabs(tabs, Some(0)).expect("session");
+        assert_eq!(session.active, 0);
+        // Nothing restorable -> no session.
+        assert!(
+            session_from_tabs(
+                vec![("kikya://newtab".to_string(), "New Tab".to_string(), 1.0)],
+                Some(0)
+            )
+            .is_none()
+        );
+
+        // Final snapshot written before the last window is removed must stay
+        // intact after the exit flush (which runs with no windows left and
+        // therefore must not call write_session_file(None)).
+        let dir = std::env::temp_dir().join(format!(
+            "chromium-rust-test-session-close-{}-{}",
+            std::process::id(),
+            now_millis()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::create_dir_all(&dir);
+        write_session_file(&dir, Some(&session));
+        let saved: Session = serde_json::from_str(
+            &std::fs::read_to_string(dir.join("session.json")).expect("session.json"),
+        )
+        .expect("valid session json");
+        assert_eq!(saved.tabs.len(), 2);
+        assert_eq!(saved.tabs[0].url, "https://a.example/");
+        // A genuinely empty window set removes the file.
+        write_session_file(&dir, None);
+        assert!(!dir.join("session.json").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

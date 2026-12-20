@@ -748,19 +748,64 @@ pub(crate) fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// Extension inferred from a URL's final path segment, if it looks safe.
+fn url_extension(name: &str) -> Option<String> {
+    let (_, ext) = name.rsplit_once('.')?;
+    let ext = ext.trim();
+    if ext.is_empty() || ext.len() > 16 || !ext.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return None;
+    }
+    Some(format!(".{ext}"))
+}
+
+/// File name for a download. The engine-suggested name wins because it carries
+/// the server's `Content-Disposition`/`Content-Type` filename (including the
+/// real extension, e.g. `.mp4`); the URL path is only a fallback. The result is
+/// always sanitized and non-empty.
+pub(crate) fn download_file_name(url: &str, suggested_path: Option<&Path>) -> String {
+    let suggested = suggested_path
+        .and_then(|p| p.file_name())
+        .map(|n| n.to_string_lossy().into_owned())
+        .filter(|n| !n.trim().is_empty());
+    let url_name = url
+        .split(['?', '#'])
+        .next()
+        .unwrap_or(url)
+        .rsplit('/')
+        .find(|s| !s.is_empty())
+        .map(percent_decode)
+        .unwrap_or_default();
+    let mut name = sanitize_file_name(suggested.as_deref().unwrap_or(&url_name));
+    // A suggested name without an extension (rare, but legal) still gets the
+    // URL's extension instead of being saved extension-less.
+    if suggested.is_some()
+        && !name.contains('.')
+        && let Some(ext) = url_extension(&url_name)
+    {
+        name.push_str(&ext);
+    }
+    name
+}
+
 /// Reserves a fresh download path atomically with `create_new`, so concurrent
 /// downloads or a pre-existing file can never be overwritten.
-pub(crate) fn unique_download_path(dir: &Path, url: &str) -> PathBuf {
+///
+/// If `suggested_path` is provided (from WebView2's default save location),
+/// its filename and extension are used as the basis; otherwise the filename is
+/// extracted from `url`.
+pub(crate) fn unique_download_path(
+    dir: &Path,
+    url: &str,
+    suggested_path: Option<&Path>,
+) -> PathBuf {
     use std::fs::OpenOptions;
 
-    let last = url
-        .split(['?', '#'])
-        .next().unwrap_or(url)
-        .rsplit('/')
-        .next()
-        .unwrap_or("download");
-    let decoded = percent_decode(last);
-    let name = sanitize_file_name(&decoded);
+    let name = download_file_name(url, suggested_path);
+    let (stem, ext) = match name.rsplit_once('.') {
+        Some((a, b)) if !a.is_empty() => (a.to_string(), format!(".{b}")),
+        _ => (name, String::new()),
+    };
+
     let try_reserve = |candidate: &Path| -> bool {
         match OpenOptions::new().write(true).create_new(true).open(candidate) {
             Ok(_) => true,
@@ -768,14 +813,11 @@ pub(crate) fn unique_download_path(dir: &Path, url: &str) -> PathBuf {
             Err(_) => false,
         }
     };
-    let mut candidate = dir.join(&name);
+
+    let mut candidate = dir.join(format!("{stem}{ext}"));
     if try_reserve(&candidate) {
         return candidate;
     }
-    let (stem, ext) = match name.rsplit_once('.') {
-        Some((a, b)) => (a.to_string(), format!(".{b}")),
-        None => (name.clone(), String::new()),
-    };
     for i in 1..1000 {
         candidate = dir.join(format!("{stem} ({i}){ext}"));
         if try_reserve(&candidate) {

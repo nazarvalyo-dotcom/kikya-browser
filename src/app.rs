@@ -1108,49 +1108,63 @@ impl App {
         }
     }
 
-    fn write_session(&self) {
-        let path = self.profile.join("session.json");
-        let mut saved_entries: Vec<Entry> = Vec::new();
+    /// Session snapshot for the current windows (active tab falls back to the
+    /// first saved tab of the first window that has restorable tabs).
+    fn current_session(&self) -> Option<Session> {
+        let mut entries: Vec<Entry> = Vec::new();
         let mut active: Option<usize> = None;
         for w in &self.windows {
-            let mut window_first: Option<usize> = None;
-            let mut window_active: Option<usize> = None;
-            for t in &w.tabs {
-                if is_start_url(&t.url)
-                    || t.url.starts_with("data:")
-                    || t.url.is_empty()
-                {
-                    continue;
-                }
-                let idx = saved_entries.len();
-                if window_first.is_none() {
-                    window_first = Some(idx);
-                }
-                if w.active_id == Some(t.id) {
-                    window_active = Some(idx);
-                }
-                saved_entries.push(Entry {
-                    url: t.url.clone(),
-                    title: t.title.clone(),
-                    zoom: t.zoom,
-                });
+            let active_pos = w
+                .active_id
+                .and_then(|id| w.tabs.iter().position(|t| t.id == id));
+            let Some(part) = session_from_tabs(
+                w.tabs
+                    .iter()
+                    .map(|t| (t.url.clone(), t.title.clone(), t.zoom)),
+                active_pos,
+            ) else {
+                continue;
+            };
+            let base = entries.len();
+            if active.is_none() {
+                active = Some(base + part.active);
             }
-            // The active tab may be an unsaved start/data page; fall back to
-            // the first saved tab of that window so the index stays valid.
-            if active.is_none() && let Some(idx) = window_active.or(window_first) {
-                active = Some(idx);
-            }
+            entries.extend(part.tabs);
         }
-        if saved_entries.is_empty() {
-            let _ = std::fs::remove_file(path);
-            return;
+        if entries.is_empty() {
+            return None;
         }
-        let active = active.unwrap_or(0).min(saved_entries.len().saturating_sub(1));
-        let session = Session {
-            tabs: saved_entries,
+        let active = active.unwrap_or(0).min(entries.len().saturating_sub(1));
+        Some(Session {
+            tabs: entries,
             active,
-        };
-        save_json(&path, &session);
+        })
+    }
+
+    /// Snapshot of a single window, used before it is removed on close so the
+    /// final session can be written even though `self.windows` is then empty.
+    fn window_session(w: &WinCtx) -> Option<Session> {
+        let active_pos = w
+            .active_id
+            .and_then(|id| w.tabs.iter().position(|t| t.id == id));
+        session_from_tabs(
+            w.tabs
+                .iter()
+                .map(|t| (t.url.clone(), t.title.clone(), t.zoom)),
+            active_pos,
+        )
+    }
+
+    fn write_session(&self) {
+        write_session_file(&self.profile, self.current_session().as_ref());
+    }
+
+    /// Persists the final session snapshot and clears the pending-session flag
+    /// so the exit flush cannot rewrite `session.json` from the empty window
+    /// list.
+    fn commit_final_session(&mut self, snapshot: Option<Session>) {
+        write_session_file(&self.profile, snapshot.as_ref());
+        self.dirty_session = false;
     }
 
     fn destroy_window(mut w: WinCtx) {
@@ -1359,6 +1373,7 @@ impl App {
         );
         let (p_dl_start, p_dl_done) = (proxy.clone(), proxy.clone());
         let builder = WebViewBuilder::new_with_web_context(&mut self.web_context);
+        let builder = with_user_agent_opt(builder, user_agent.as_deref());
         let builder = with_webview_options(builder, &env_cfg, &env_lang, ext_path.as_deref());
         #[cfg(windows)]
         let builder = builder.with_browser_accelerator_keys(false);
@@ -1369,7 +1384,6 @@ impl App {
                 width.saturating_sub(inset * 2),
                 content_h,
             ))
-            .with_user_agent(user_agent)
             .with_initialization_script(init_script)
             .with_ipc_handler(move |req: Request<String>| {
                 let _ = p_ipc.send_event(AppEvent::PageIpc(id, req.body().clone()));
@@ -1406,7 +1420,10 @@ impl App {
                 move |u: String, features| factory.handle_new_window(u, features)
             })
             .with_download_started_handler(move |url: String, path: &mut PathBuf| {
-                *path = unique_download_path(&down_dir, &url);
+                // Prefer WebView2's default save path (it carries the server's
+                // Content-Disposition filename with correct extension), fall back
+                // to extracting the filename from the URL otherwise.
+                *path = unique_download_path(&down_dir, &url, Some(path.as_path()));
                 let _ = p_dl_start.send_event(AppEvent::DownloadStarted(
                     url,
                     path.to_string_lossy().into_owned(),
@@ -1599,6 +1616,13 @@ impl App {
             .iter()
             .position(|t| t.id == id)
             .unwrap();
+        // Snapshot before removing the last tab of the last window: closing it
+        // exits the app, and the empty window list must not delete the session.
+        let final_snapshot = if self.windows.len() == 1 && self.windows[idx].tabs.len() == 1 {
+            Self::window_session(&self.windows[idx])
+        } else {
+            None
+        };
         {
             let w = &mut self.windows[idx];
             if let Some(t) = w.tabs.get(pos)
@@ -1619,11 +1643,12 @@ impl App {
             // last window is gone (as in Chrome).
             let w = self.windows.remove(idx);
             Self::destroy_window(w);
-            self.save_session();
             if self.windows.is_empty() {
+                self.commit_final_session(final_snapshot);
                 self.flush_saves_now();
                 let _ = self.proxy.send_event(AppEvent::Exit);
             } else {
+                self.save_session();
                 let next_wid = self.windows[0].id;
                 self.push_state(next_wid);
             }
@@ -1654,13 +1679,18 @@ impl App {
 
     fn close_window(&mut self, wid: u64) -> bool {
         let Some(idx) = self.win_idx(wid) else { return false };
+        // Capture the closing window's tabs before removing it: if it was the
+        // last window, the exit flush would otherwise see zero windows and
+        // delete session.json.
+        let snapshot = Self::window_session(&self.windows[idx]);
         let w = self.windows.remove(idx);
         Self::destroy_window(w);
-        self.save_session();
         if self.windows.is_empty() {
+            self.commit_final_session(snapshot);
             self.flush_saves_now();
             true
         } else {
+            self.save_session();
             let next_wid = self.windows[0].id;
             self.push_state(next_wid);
             false

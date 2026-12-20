@@ -24,7 +24,7 @@ use crate::config::Config;
 use crate::engine::set_reputation_checking;
 use crate::security::{self, SecurityState};
 use crate::util::unique_download_path;
-use crate::{with_webview_options, AppEvent, FRAME_INSET};
+use crate::{AppEvent, FRAME_INSET, with_user_agent_opt, with_webview_options};
 
 /// Builds a real WebView inside wry's new-window handler so the engine can
 /// hand it to the page as the popup (`NewWindowResponse::Create`). This is
@@ -49,7 +49,8 @@ pub(crate) struct PopupFactory {
     pub(crate) lang: String,
     pub(crate) down_dir: PathBuf,
     pub(crate) cfg: Config,
-    pub(crate) user_agent: String,
+    /// Custom User-Agent override; `None` keeps the engine's native UA.
+    pub(crate) user_agent: Option<String>,
     pub(crate) smartscreen: bool,
     pub(crate) security: Arc<Mutex<SecurityState>>,
     pub(crate) chrome_h: u32,
@@ -98,6 +99,7 @@ impl PopupFactory {
                 builder = builder.with_related_view(features.opener.webview.clone());
             }
             builder = with_webview_options(builder, &self.cfg, &self.lang, None);
+            builder = with_user_agent_opt(builder, self.user_agent.as_deref());
             #[cfg(windows)]
             {
                 builder = builder.with_browser_accelerator_keys(false);
@@ -123,7 +125,6 @@ impl PopupFactory {
             let down_dir = self.down_dir.clone();
             let (p_dl_start, p_dl_done) = (self.proxy.clone(), self.proxy.clone());
             let factory = self.clone();
-            let user_agent = self.user_agent.clone();
             let security = self.security.clone();
             let p_threat = self.proxy.clone();
             builder = builder
@@ -132,7 +133,6 @@ impl PopupFactory {
                         .into(),
                     size: LogicalSize::new(w, h).into(),
                 })
-                .with_user_agent(user_agent)
                 .with_initialization_script(self.init_script.clone())
                 .with_ipc_handler(move |req: Request<String>| {
                     let _ = p_ipc.send_event(AppEvent::PageIpc(id, req.body().clone()));
@@ -164,7 +164,9 @@ impl PopupFactory {
                 })
                 .with_new_window_req_handler(move |u: String, f| factory.handle_new_window(u, f))
                 .with_download_started_handler(move |url: String, path: &mut PathBuf| {
-                    *path = unique_download_path(&down_dir, &url);
+                    // Keep the filename WebView2 derived from Content-Disposition
+                    // (with its real extension), not just the URL path.
+                    *path = unique_download_path(&down_dir, &url, Some(path.as_path()));
                     let _ = p_dl_start.send_event(AppEvent::DownloadStarted(
                         url,
                         path.to_string_lossy().into_owned(),
