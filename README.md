@@ -137,6 +137,12 @@ cargo test   # Windows (PowerShell) or Linux — same command
 - **Favicons via Google's service** — a network fetch per host; offline you get letter tiles.
 - **Memory-tuner caveats.** `--renderer-process-limit` is not used (it throttled pages); `memory_saver` enables `--process-per-site` in WebView2, and the JS heap cap (`--max-old-space-size=384`) trades memory for possible GC pressure on very heavy pages. Background suspension is only available on WebView2; on WebKitGTK tabs stay mounted but hidden.
 
+## What's new in v1.0.0
+
+Premium Violet redesign, session/download/popup fixes, a Linux AppImage, ARM64
+and macOS builds, and an Android port. See
+[RELEASE_NOTES_v1.0.0.md](RELEASE_NOTES_v1.0.0.md) for what is still untested.
+
 ## What's new in v0.7.0
 
 - **Rust-driven UI**: panels (menu, bookmarks, history, downloads, customize, extensions, sync, profiles, config, security) are rendered in Rust (`src/app.rs`, `src/theme.rs`); `src/chrome.html` is a thin renderer/delegator. Theme CSS is computed and cached in Rust.
@@ -175,17 +181,17 @@ cargo test   # Windows (PowerShell) or Linux — same command
 | | Windows | Linux |
 | --- | --- | --- |
 | Engine | WebView2 (Blink) | WebKitGTK (WebKit) |
-| Release assets | `KikyaBrowser-Setup.exe`, portable `kikya-browser.exe` | `KikyaBrowser-<v>-linux-x86_64.tar.gz` |
+| Release assets | `KikyaBrowser-Setup.exe`, portable `kikya-browser.exe` | `KikyaBrowser-<v>-linux-<arch>.AppImage` |
 | Profile | `%LOCALAPPDATA%\chromium-rust` | `~/.local/share/kikya-browser` (XDG) |
 
-Android is the planned third target (Android WebView backend); the step-by-step plan lives in [docs/PLATFORMS.md](docs/PLATFORMS.md).
+Releases also carry Windows ARM64, macOS (Apple Silicon and Intel, not notarized) and Android (arm64, debug-signed) builds; see [docs/PLATFORMS.md](docs/PLATFORMS.md).
 
 ## Download
 
 **Windows** — grab `KikyaBrowser-Setup.exe` from the [latest release](https://github.com/nazarvalyo-dotcom/kikya-browser/releases/latest) and run it — it installs per-user to `%LOCALAPPDATA%\Programs\KikyaBrowser`, adds Desktop/Start Menu shortcuts and a standard uninstall entry (Settings → Apps). A portable `kikya-browser.exe` (single self-contained executable, no install) is also attached to each release. Requires Windows 10/11 with the WebView2 Runtime (preinstalled on Windows 11).
 
-**Linux** — download `KikyaBrowser-<v>-linux-x86_64.tar.gz`, unpack it and run `./install.sh` for a per-user install (binary, `.desktop` entry and icon under `~/.local`, no root), or just run `./kikya-browser` from the unpacked folder. Requires the WebKitGTK 4.1 runtime (`libwebkit2gtk-4.1-0`, `libgtk-3-0` on Debian/Ubuntu) and an X11 session or XWayland (`DISPLAY` set).
+**Linux** — download `KikyaBrowser-<v>-linux-x86_64.AppImage` (or `-aarch64`), then `chmod +x KikyaBrowser-*.AppImage` and run it. Requires `libwebkit2gtk-4.1-0`, `libgtk-3-0`, `libxkbcommon-x11-0` and an X11 session or XWayland (`DISPLAY` set).
 
 **Updates:** the browser checks GitHub releases on startup (and on demand from the ⋮ menu → "Check for updates"). When a newer version exists, the menu offers "Update to vX.Y.Z" — it downloads the right asset for your OS (Setup exe on Windows; tarball or AppImage on Linux — AppImages launch in place, tarballs unpack and install via `install.sh` or replace the portable binary) and preserves your profile (history, bookmarks, cookies).
 
-Building releases: `./build_installer.ps1` builds the browser first, then `installer/` (a tiny dependency-free Rust crate), producing `KikyaBrowser-Setup.exe` + `kikya-browser.exe`; `./packaging/linux/build-tarball.sh` produces the Linux tarball. Pushing a `vX.Y.Z` tag builds and attaches both platforms' assets via `.github/workflows/release.yml`.
+Building releases: `./build_installer.ps1` builds the browser first, then `installer/` (a tiny dependency-free Rust crate), producing `KikyaBrowser-Setup.exe` + `kikya-browser.exe`; `./packaging/linux/build-appimage.sh` produces the Linux AppImage. Pushing a `vX.Y.Z` tag builds and attaches both platforms' assets via `.github/workflows/release.yml`.

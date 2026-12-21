@@ -1,6 +1,6 @@
 [package]
 name = "kikya-installer"
-version = "0.8.0"
+version = "1.0.0"
 edition = "2021"
 
 # Standalone crate: builds the single-file setup stub that embeds the

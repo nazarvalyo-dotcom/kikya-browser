@@ -14,7 +14,7 @@ zoom, find, panels, theme UI in `src/chrome.html`) is shared.
 | Profile dir | `%LOCALAPPDATA%\chromium-rust` | `$XDG_DATA_HOME/kikya-browser` (`~/.local/share/...`) | app-private storage |
 | Downloads | `%USERPROFILE%\Downloads` | `$XDG_DOWNLOAD_DIR` or `~/Downloads` | MediaStore / SAF |
 | File manager | Explorer | `xdg-open` | intents |
-| Packaging | `KikyaBrowser-Setup.exe`, portable exe | `KikyaBrowser-<v>-linux-x86_64.tar.gz` | APK/AAB |
+| Packaging | `KikyaBrowser-Setup.exe`, portable exe | `KikyaBrowser-<v>-linux-<arch>.AppImage` | APK/AAB |
 | CI | `.github/workflows/release.yml` (windows job) | same workflow (linux job) | future `android.yml` |
 
 **Linux display requirement:** the transparent chrome container uses an X11
@@ -23,7 +23,7 @@ XWayland (`DISPLAY` set). On a Wayland desktop XWayland is normally enabled
 by the compositor; a pure Wayland session without XWayland is not supported
 yet.
 
-## Android port (in progress, not yet built or run on a device)
+## Android port (in progress, builds, not yet run on a device)
 
 `android/` holds a port on the system WebView (Chromium). `android/core` is a
 Rust library compiled from the desktop `config`, `storage`, `util`, `theme` and

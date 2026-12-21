@@ -1,7 +1,7 @@
-# Kikya Browser v0.8.0 (pre-release)
+# Kikya Browser v1.0.0
 
-A test release: the new platform builds compile and the desktop ones pass the
-unit tests, but **none of them has been run on a real device yet**.
+Windows x64 is the tested platform. The Linux, macOS, Windows ARM64 and Android
+builds are new: they compile, but **have not been tried on real devices yet**.
 
 ## Changes
 
@@ -12,6 +12,7 @@ unit tests, but **none of them has been run on a real device yet**.
   first request. `user_agent = auto` keeps the engine's native User-Agent.
 - Removed WebView2 flags that caused lag and instability.
 - The updater never offers a build for another architecture.
+- New: Linux AppImage instead of the tarball.
 - New: Android port (system WebView), Linux ARM64, Windows ARM64 and macOS
   builds.
 
@@ -20,11 +21,11 @@ unit tests, but **none of them has been run on a real device yet**.
 | Platform | File |
 | --- | --- |
 | Windows x64 | `KikyaBrowser-Setup.exe` or `kikya-browser.exe` |
-| Windows ARM64 | `KikyaBrowser-0.8.0-windows-arm64.exe` |
-| Linux x86_64 | `KikyaBrowser-0.8.0-linux-x86_64.AppImage` |
-| Linux ARM64 | `KikyaBrowser-0.8.0-linux-aarch64.AppImage` |
-| macOS Apple Silicon / Intel | `KikyaBrowser-0.8.0-macos-arm64.zip` / `-x86_64.zip` |
-| Android 10+ (ARM64) | `KikyaBrowser-0.8.0-android-arm64-debug.apk` |
+| Windows ARM64 | `KikyaBrowser-1.0.0-windows-arm64.exe` |
+| Linux x86_64 | `KikyaBrowser-1.0.0-linux-x86_64.AppImage` |
+| Linux ARM64 | `KikyaBrowser-1.0.0-linux-aarch64.AppImage` |
+| macOS Apple Silicon / Intel | `KikyaBrowser-1.0.0-macos-arm64.zip` / `-x86_64.zip` |
+| Android 10+ (ARM64) | `KikyaBrowser-1.0.0-android-arm64-debug.apk` |
 
 ## Known limitations
 
@@ -34,5 +35,5 @@ unit tests, but **none of them has been run on a real device yet**.
 - The Android APK is debug-signed: a later build cannot update it in place,
   uninstall it first. No find in page, zoom menu, downloads panel, sync,
   profiles, extensions or popup windows.
-- Linux needs WebKitGTK 4.1 (`libwebkit2gtk-4.1-0`) and X11 or XWayland; the
-  AppImage does not bundle them. Make it executable: `chmod +x *.AppImage`.
+- Linux needs WebKitGTK 4.1 (`libwebkit2gtk-4.1-0`),
+  `libxkbcommon-x11-0` and X11 or XWayland; the AppImage does not bundle them. Make it executable: `chmod +x *.AppImage`.
