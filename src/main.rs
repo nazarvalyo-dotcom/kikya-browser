@@ -134,7 +134,7 @@ pub(crate) const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// - `--disable-hang-monitor` (hides real hangs instead of recovering);
 /// - `--disable-extensions` / `--disable-sync`.
 #[cfg_attr(not(windows), allow(dead_code))]
-fn browser_args(_cfg: &Config, lang: &str) -> String {
+fn browser_args(cfg: &Config, lang: &str) -> String {
     let mut args = String::from(
         "--disable-features=msWebOOUI,msPdfOOUI,Translate,MediaRouter,OptimizationHints,msEdgeShoppingAssistant,msEdgeCollections,msEdgeSidebarV2 \
 --disable-background-networking --disable-domain-reliability --disable-component-update \
@@ -145,6 +145,16 @@ fn browser_args(_cfg: &Config, lang: &str) -> String {
 --disable-print-preview --disable-speech-api \
 --autoplay-policy=no-user-gesture-required",
     );
+    // A custom UA must also be an engine switch: the per-view setting misses the
+    // first request of a popup. `auto` adds nothing. Quotes are stripped so a
+    // config value cannot smuggle in further switches.
+    if let Some(ua) = resolve_user_agent(&cfg.user_agent) {
+        let ua: String = ua
+            .chars()
+            .filter(|c| !c.is_control() && !matches!(c, '"' | '\\'))
+            .collect();
+        args.push_str(&format!(" --user-agent=\"{ua}\""));
+    }
     let lang = sanitize_lang(lang);
     if !lang.is_empty() {
         args.push_str(&format!(" --lang={lang}"));
@@ -863,6 +873,16 @@ mod tests {
             resolve_user_agent("CustomUA/1.0"),
             Some("CustomUA/1.0".to_string())
         );
+    }
+
+    #[test]
+    fn browser_args_carry_only_a_custom_user_agent() {
+        let mut cfg = Config::default();
+        assert!(!browser_args(&cfg, "en").contains("--user-agent"));
+        cfg.user_agent = "My UA/1.0 (x) \" --no-sandbox".into();
+        let args = browser_args(&cfg, "en");
+        assert!(args.contains("--user-agent=\"My UA/1.0 (x)  --no-sandbox\""));
+        assert_eq!(args.matches('"').count(), 2);
     }
 
     #[test]

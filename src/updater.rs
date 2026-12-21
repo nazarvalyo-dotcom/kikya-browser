@@ -101,7 +101,11 @@ pub(crate) fn check_latest_release() -> Result<Option<(String, String)>, ()> {
             continue;
         };
         let Some(url) = url_of(a) else { continue };
-        let score = asset_score(&name.to_ascii_lowercase());
+        let name = name.to_ascii_lowercase();
+        if !asset_matches_arch(&name, cfg!(target_arch = "aarch64")) {
+            continue;
+        }
+        let score = asset_score(&name);
         if score > 0 && best.is_none_or(|(s, _)| score > s) {
             best = Some((score, url));
         }
@@ -134,4 +138,24 @@ pub(crate) fn spawn_update_check(proxy: EventLoopProxy<AppEvent>) {
         };
         let _ = proxy.send_event(ev);
     });
+}
+
+/// Release assets name ARM64 builds with `arm64`/`aarch64`; anything else is
+/// x86_64. Never offer a build for the other architecture.
+fn asset_matches_arch(name: &str, arm: bool) -> bool {
+    (name.contains("arm64") || name.contains("aarch64")) == arm
+}
+
+#[cfg(test)]
+mod tests {
+    use super::asset_matches_arch;
+
+    #[test]
+    fn update_assets_match_the_running_architecture() {
+        assert!(asset_matches_arch("kikyabrowser-setup.exe", false));
+        assert!(!asset_matches_arch("kikyabrowser-0.8.0-windows-arm64.exe", false));
+        assert!(!asset_matches_arch("kikyabrowser-0.8.0-linux-aarch64.tar.gz", false));
+        assert!(asset_matches_arch("kikyabrowser-0.8.0-linux-aarch64.tar.gz", true));
+        assert!(!asset_matches_arch("kikyabrowser-0.8.0-linux-x86_64.tar.gz", true));
+    }
 }

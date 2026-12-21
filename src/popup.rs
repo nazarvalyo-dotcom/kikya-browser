@@ -181,8 +181,14 @@ impl PopupFactory {
                             ok,
                         ));
                     },
-                )
-                .with_url(url.clone());
+                );
+            // WebView2 navigates the adopted view itself (`SetNewWindow`), which
+            // must not have been navigated before: our own load would request
+            // the popup URL twice.
+            #[cfg(target_os = "linux")]
+            {
+                builder = builder.with_url(url.clone());
+            }
             match builder.build_as_child(self.window.as_ref()) {
                 Ok(view) => {
                     let _ = set_reputation_checking(&view, self.smartscreen);

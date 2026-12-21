@@ -128,6 +128,13 @@ WSL Debian VHDX відсутній (`D:\WSL\Debian\ext4.vhdx`). Потрібні
 кастомного UA у звичайних вкладках і popup. E2E: `navigator.userAgent`
 містить `Edg/159.0.0.0`; WebGL працює. Статус: fixed, test додано.
 
+Доповнення 2026-12-21 (перевірено локальним HTTP-сервером, WebView2 159):
+popup на Windows запитувався двічі (`with_url` + навігація `SetNewWindow`), а
+з custom UA один із запитів ішов із нативним UA. Тепер `with_url` лишився
+тільки для Linux, а custom UA додатково передається як `--user-agent`.
+Результат: один запит, правильний UA, `window.opener` є, `Sec-CH-UA` не
+змінився. Зміна UA через Reload config застосовується після перезапуску.
+
 ### 6.4 Lag / freezes / missed keystrokes — PARTIAL (flags fixed, needs measurement)
 
 Виправлено: прибрано `--process-per-site`, `--js-flags=--max-old-space-size=384`,

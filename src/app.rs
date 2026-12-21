@@ -2164,7 +2164,6 @@ impl App {
     // ===================== Config / sync / profiles / extensions =====================
 
     fn reload_config(&mut self, _wid: u64) {
-        let old_ua = self.user_agent.clone();
         let old_ext = self.config.extensions;
         let old_cfg_lang = sanitize_lang(&self.config.language);
         let old_smartscreen = self.config.smartscreen;
@@ -2193,9 +2192,9 @@ impl App {
             self.tick_due = None;
         }
         let new_ua = resolve_user_agent(&self.config.user_agent);
-        let ua_restart = new_ua != old_ua;
+        // The UA is part of the frozen WebView2 environment: applies on restart.
+        let ua_restart = new_ua != self.user_agent;
         let ext_restart = self.config.extensions != old_ext;
-        self.user_agent = new_ua;
         let new_cfg_lang = sanitize_lang(&self.config.language);
         let lang_applied = if new_cfg_lang != old_cfg_lang
             && (self.lang == old_cfg_lang || self.lang.is_empty())

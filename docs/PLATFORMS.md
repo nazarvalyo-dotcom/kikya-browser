@@ -23,7 +23,18 @@ XWayland (`DISPLAY` set). On a Wayland desktop XWayland is normally enabled
 by the compositor; a pure Wayland session without XWayland is not supported
 yet.
 
-## Android roadmap
+## Android port (in progress, not yet built or run on a device)
+
+`android/` holds a port on the system WebView (Chromium). `android/core` is a
+Rust library compiled from the desktop `config`, `storage`, `util`, `theme` and
+`security` modules and the same `chrome.html`; its unit tests run on any host
+(`cargo test` in that folder). `MainActivity.java` is a thin shell, and
+`.github/workflows/android.yml` builds a debug-signed arm64 APK.
+
+Not ported: find in page, zoom menu, downloads panel (the system download
+manager is used), sync, profiles, extensions, popup windows, updater.
+
+## Android roadmap (original notes)
 
 wry supports Android (it drives `android.webkit.WebView` through JNI), and
 winit provides an Android activity, so the port is mostly glue, not a
