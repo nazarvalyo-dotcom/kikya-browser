@@ -121,10 +121,10 @@ pub(crate) fn build_chrome_rgba_x11(
         backing_store: c_int,
         backing_planes: c_ulong,
         backing_pixel: c_ulong,
-        override_redirect: i32,
         save_under: i32,
         event_mask: i64,
         do_not_propagate_mask: i64,
+        override_redirect: i32,
         colormap: c_ulong,
         cursor: c_ulong,
     }
