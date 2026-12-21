@@ -137,7 +137,7 @@ pub(crate) fn build_chrome_rgba_x11(
         fn XCreateColormap(
             display: *mut c_void,
             root: XWindow,
-            visual: c_ulong,
+            visual: *mut c_void,
             alloc: c_int,
         ) -> c_ulong;
         fn XCreateWindow(
@@ -150,7 +150,7 @@ pub(crate) fn build_chrome_rgba_x11(
             border_width: c_ulong,
             depth: c_int,
             class: c_ulong,
-            visual: c_ulong,
+            visual: *mut c_void,
             valuemask: c_ulong,
             attributes: *const XSetWindowAttributes,
         ) -> XWindow;
@@ -183,16 +183,13 @@ pub(crate) fn build_chrome_rgba_x11(
     if xdisplay.is_null() || xvisual.is_null() {
         return fallback(builder);
     }
-    // First field of XVisual is its VisualID.
-    let visual_id = unsafe { *(xvisual as *const c_ulong) };
-
     let sf = window.scale_factor().max(0.1);
     let phys_w = (size.0 as f64 * sf).round().max(1.0) as c_ulong;
     let phys_h = (chrome_h as f64 * sf).round().max(1.0) as c_ulong;
 
     let (xwindow, colormap, raw_display) = unsafe {
         let root = XDefaultRootWindow(xdisplay);
-        let colormap = XCreateColormap(xdisplay, root, visual_id, 0 /* AllocNone */);
+        let colormap = XCreateColormap(xdisplay, root, xvisual, 0 /* AllocNone */);
         if colormap == 0 {
             return fallback(builder);
         }
@@ -209,8 +206,10 @@ pub(crate) fn build_chrome_rgba_x11(
             0,
             32,
             1, /* InputOutput */
-            visual_id,
-            0x2000, /* CWColormap */
+            xvisual,
+            // A depth differing from the parent's also needs a border pixel,
+            // otherwise the server answers BadMatch.
+            0x200A, /* CWBackPixel | CWBorderPixel | CWColormap */
             &attrs,
         );
         if win == 0 {
