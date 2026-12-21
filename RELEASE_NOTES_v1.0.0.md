@@ -10,6 +10,8 @@ builds are new: they compile, but **have not been tried on real devices yet**.
 - Fixed: downloads losing their file extension.
 - Fixed: popups were requested twice; a custom User-Agent now also covers their
   first request. `user_agent = auto` keeps the engine's native User-Agent.
+- Fixed: the Linux build crashed on start on desktops with transparent windows
+  (also affected 0.7.0).
 - Removed WebView2 flags that caused lag and instability.
 - The updater never offers a build for another architecture.
 - New: Linux AppImage instead of the tarball.
