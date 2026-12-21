@@ -43,7 +43,7 @@ jobs:
         run: |
           code=0
           CHROMIUM_RUST_PROFILE="$RUNNER_TEMP/profile" APPIMAGE_EXTRACT_AND_RUN=1 \
-            xvfb-run -a timeout 25 ./KikyaBrowser-*.AppImage about:blank || code=$?
+            xvfb-run -a -s "-screen 0 1280x800x24" timeout 25 ./KikyaBrowser-*.AppImage about:blank || code=$?
           echo "exit code $code"
           [ "$code" = 124 ]
 
