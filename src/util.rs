@@ -574,7 +574,7 @@ body{{margin:0;background:{background_css};color:var(--on);
   font-family:"{font}","Segoe UI Variable Text",system-ui,-apple-system,"Helvetica Neue",Arial,sans-serif;
   -webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility;
   display:flex;justify-content:center;overflow-y:auto}}
-.page{{width:min(760px,100% - 48px);padding:clamp(44px,10vh,96px) 0 44px;display:flex;flex-direction:column}}
+.page{{width:min(760px,100% - 48px);min-height:100%;padding:clamp(44px,10vh,96px) 0 44px;display:flex;flex-direction:column;align-self:flex-start}}
 .brand{{display:flex;align-items:center;gap:10px;font-size:13.5px;font-weight:650;letter-spacing:.015em;color:var(--muted);margin-bottom:30px}}
 .mark{{width:26px;height:26px;border-radius:8px;background:linear-gradient(140deg,var(--accent),var(--accent2));display:inline-flex;align-items:center;justify-content:center;color:var(--on-accent);font-size:13px;font-weight:800;line-height:1;box-shadow:inset 0 1px 0 rgba(255,255,255,.28),0 4px 14px color-mix(in srgb,var(--accent2) 32%,transparent)}}
 .hello{{margin:0 0 6px;font-size:13px;color:var(--muted);font-weight:500;letter-spacing:.005em}}
