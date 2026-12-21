@@ -832,7 +832,7 @@ mod tests {
         let p = unique_download_path(
             &dir,
             "https://cdn.test/stream/42",
-            Some(Path::new(r"C:\Users\me\Downloads\holiday clip.mp4")),
+            Some(&Path::new("Downloads").join("holiday clip.mp4")),
         );
         assert_eq!(p.file_name().unwrap().to_string_lossy(), "holiday clip.mp4");
 
@@ -840,7 +840,7 @@ mod tests {
         let p = unique_download_path(
             &dir,
             "https://cdn.test/media/movie.mp4",
-            Some(Path::new(r"C:\Users\me\Downloads\video")),
+            Some(&Path::new("Downloads").join("video")),
         );
         assert_eq!(p.file_name().unwrap().to_string_lossy(), "video.mp4");
 
@@ -848,13 +848,13 @@ mod tests {
         let p = unique_download_path(
             &dir,
             "https://cdn.test/x",
-            Some(Path::new(r"C:\Users\me\Downloads\bad<name>.mp4")),
+            Some(&Path::new("Downloads").join("bad<name>.mp4")),
         );
         assert_eq!(p.file_name().unwrap().to_string_lossy(), "bad_name_.mp4");
         let p = unique_download_path(
             &dir,
             "https://cdn.test/x",
-            Some(Path::new(r"C:\Users\me\Downloads\bad<name>.mp4")),
+            Some(&Path::new("Downloads").join("bad<name>.mp4")),
         );
         assert_eq!(
             p.file_name().unwrap().to_string_lossy(),
