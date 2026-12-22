@@ -1726,9 +1726,11 @@ impl App {
                         w.closed_tabs.remove(0);
                     }
                 }
-            w.tabs.remove(pos);
         }
+        // Dropped at the end, after its neighbour is on screen: no blank flash.
+        let closed = self.windows[idx].tabs.remove(pos);
         if self.windows[idx].tabs.is_empty() {
+            drop(closed);
             // Closing the last tab closes the window; the app exits when the
             // last window is gone (as in Chrome).
             let w = self.windows.remove(idx);
@@ -1747,10 +1749,15 @@ impl App {
         if was_active {
             let next = {
                 let w = &mut self.windows[idx];
-                let next = w
-                    .tabs
-                    .get(pos)
-                    .or_else(|| w.tabs.last())
+                // The right neighbour, unless only the left one is still
+                // loaded: switching to that one is instant.
+                let right = w.tabs.get(pos);
+                let left = pos.checked_sub(1).and_then(|i| w.tabs.get(i));
+                let next = right
+                    .filter(|t| t.engine.is_some())
+                    .or_else(|| left.filter(|t| t.engine.is_some()))
+                    .or(right)
+                    .or(left)
                     .map(|t| t.id)
                     .unwrap();
                 w.active_id = Some(next);
@@ -1763,6 +1770,7 @@ impl App {
             app.apply_layout(w);
             app.enforce_live_limit(w);
         });
+        drop(closed);
         self.save_session();
         self.push_state(wid);
     }
@@ -3130,6 +3138,13 @@ impl App {
         let secs = self.config.suspend_inactive_seconds;
         let mem = self.config.memory_saver;
         let now = Instant::now();
+        // While music plays, the other background tabs sleep at once.
+        let playing = mem
+            && self
+                .windows
+                .iter()
+                .flat_map(|w| &w.tabs)
+                .any(|t| t.engine.as_ref().is_some_and(|e| e.is_playing_audio()));
         for w in &mut self.windows {
             let active = w.active_id;
             for t in &mut w.tabs {
@@ -3151,10 +3166,9 @@ impl App {
                     e.set_memory_low(true);
                     t.memory_low = true;
                 }
-                if secs > 0
-                    && !t.suspended
+                if !t.suspended
                     && e.can_suspend()
-                    && now.duration_since(t.last_used).as_secs() >= secs
+                    && (playing || (secs > 0 && now.duration_since(t.last_used).as_secs() >= secs))
                 {
                     e.suspend();
                     t.suspended = true;

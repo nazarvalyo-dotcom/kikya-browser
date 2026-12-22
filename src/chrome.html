@@ -75,7 +75,7 @@
   .tab .fav{width:16px;height:16px;flex:0 0 auto;border-radius:5px;display:flex;align-items:center;justify-content:center;
     font-size:9.5px;font-weight:650;color:var(--md-on-variant);background:var(--control-bg);box-shadow:inset 0 0 0 1px var(--glass-border)}
   .tab .t{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-  .tab .x{flex:0 0 auto;width:18px;height:18px;border:none;background:transparent;color:inherit;border-radius:6px;
+  .tab .x{flex:0 0 auto;width:22px;height:22px;border:none;background:transparent;color:inherit;border-radius:7px;
     cursor:pointer;padding:0;display:flex;align-items:center;justify-content:center;opacity:0;
     transition:opacity .12s,background .12s,transform .14s var(--md-ease)}
   .tab:hover .x,.tab.active .x{opacity:1}
@@ -759,32 +759,19 @@
     var txt=tb.title||tb.url||'Tab';
     if(t._txt && t._txt.textContent!==txt) t._txt.textContent=txt;
   }
-  function closeTabAnimated(id,t){
+  // The tab disappears at once; the others keep their width until the mouse
+  // leaves the strip, so the next close button is already under the cursor.
+  function closeTab(id,t){
     if(closingTabs[id]) return;
     closingTabs[id]=1;
-    var doneCalled=false;
-    function done(){
-      if(doneCalled) return;
-      doneCalled=true;
-      delete closingTabs[id];
-      tabsSig='';
-      send({type:'close_tab', id:id});
-    }
-    if(!t.animate){ done(); return; }
-    if(reduceMotion){ done(); return; }
-    var cs=null;
-    try{ cs=getComputedStyle(t); }catch(e){}
-    var anim=t.animate([
-      {opacity:1, transform:'scale(1)',
-       flexBasis:(cs && cs.flexBasis && cs.flexBasis!=='auto') ? cs.flexBasis : t.getBoundingClientRect().width+'px',
-       minWidth:(cs ? cs.minWidth : '104px'),
-       paddingLeft:(cs ? cs.paddingLeft : '12px'),
-       paddingRight:(cs ? cs.paddingRight : '12px')},
-      {opacity:0, transform:'scale(.92)', flexBasis:'0px', minWidth:'0px',
-       paddingLeft:'0px', paddingRight:'0px'}
-    ], {duration:190, easing:'cubic-bezier(.2,0,0,1)', fill:'forwards'});
-    if(anim && anim.finished) anim.finished.then(done, function(){ done(); });
-    else done();
+    var all=[].slice.call(document.querySelectorAll('#tabs .tab'));
+    var widths=all.map(function(n){ return n.getBoundingClientRect().width; });
+    all.forEach(function(n,i){ if(widths[i]) n.style.flex='0 0 '+widths[i]+'px'; });
+    t.style.display='none';
+    document.getElementById('tabs').onmouseleave=function(){
+      [].forEach.call(document.querySelectorAll('#tabs .tab'), function(n){ n.style.flex=''; });
+    };
+    send({type:'close_tab', id:id});
   }
   function createTabEl(tb){
     var tid=tb.id;
@@ -796,13 +783,14 @@
     t._txt=el('span','t', tb.title||tb.url||'Tab');
     t.appendChild(t._txt);
     var x=el('button','x'); x.innerHTML=SVG_X; x.title='Close tab';
-    x.onclick=function(ev){ ev.stopPropagation(); closeTabAnimated(tid, t); };
+    x.onclick=function(ev){ ev.stopPropagation(); closeTab(tid, t); };
     t.appendChild(x);
     t.onclick=function(){
       if(Date.now()<suppressTabClickUntil){ suppressTabClickUntil=0; return; }
       send({type:'activate_tab', id:tid});
     };
-    t.onauxclick=function(ev){ if(ev.button===1) send({type:'close_tab', id:tid}); };
+    t.onmousedown=function(ev){ if(ev.button===1) ev.preventDefault(); };
+    t.onauxclick=function(ev){ if(ev.button===1) closeTab(tid, t); };
     t.oncontextmenu=function(ev){ ev.preventDefault(); send({type:'detach_tab', id:tid}); };
     t.onpointerdown=function(ev){
       if(ev.button!==0) return;
