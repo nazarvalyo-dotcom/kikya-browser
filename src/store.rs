@@ -39,6 +39,8 @@ pub(crate) struct Store {
     pending: Option<Prepared>,
     busy: bool,
     status: String,
+    /// Window that asked for the pending extension.
+    window: u64,
 }
 
 pub(crate) fn is_id(s: &str) -> bool {
@@ -411,19 +413,27 @@ impl App {
         self.store_work(move || Reply::Updates(fetch_updates(&profile)));
     }
 
-    pub(crate) fn store_action(&mut self, wid: u64, v: &Value) {
+    /// The "Install in Kikya" button of the store page in `tab`.
+    pub(crate) fn store_install(&mut self, wid: u64, tab: u64) {
+        let url = self.windows.iter().find(|w| w.id == wid).and_then(|w| {
+            w.tabs.iter().find(|t| t.id == tab).map(|t| t.url.clone())
+        });
+        let Some(id) = url.as_deref().and_then(id_from_url) else {
+            return;
+        };
+        if self.store.busy {
+            return;
+        }
+        let pending = self.profile.join("extensions-pending");
+        self.store.window = wid;
+        self.store.status = "Downloading and checking the signature…".into();
+        self.notice = self.store.status.clone();
+        self.store_work(move || Reply::Prepared(prepare(&id, &pending)));
+        self.push_state_all();
+    }
+
+    pub(crate) fn store_action(&mut self, v: &Value) {
         match v["type"].as_str().unwrap_or("") {
-            "store_install" if !self.store.busy => {
-                let url = self.windows.iter().find(|w| w.id == wid).and_then(|w| {
-                    w.tabs.iter().find(|t| Some(t.id) == w.active_id).map(|t| t.url.clone())
-                });
-                if let Some(id) = url.as_deref().and_then(id_from_url) {
-                    let pending = self.profile.join("extensions-pending");
-                    self.store.status = "Downloading and checking the signature…".into();
-                    self.notice = self.store.status.clone();
-                    self.store_work(move || Reply::Prepared(prepare(&id, &pending)));
-                }
-            }
             "store_confirm" => {
                 if let Some(p) = self.store.pending.take() {
                     let new = self.profile.join("extensions-pending").join(&p.id);
@@ -457,8 +467,16 @@ impl App {
         match reply {
             Reply::Prepared(Ok(p)) => {
                 self.store.status.clear();
-                self.notice = format!("{}: confirm in Menu → Extensions.", p.name);
+                self.notice = format!("{}: confirm to add it.", p.name);
                 self.store.pending = Some(p);
+                // Show the permissions right where the user asked.
+                let wid = self.store.window;
+                self.with_win(wid, |app, w| {
+                    w.panel_kind = Some("extensions".into());
+                    w.popup_open = true;
+                    w.last_state_json = None;
+                    app.apply_layout(w);
+                });
             }
             Reply::Prepared(Err(e)) => {
                 self.notice = e.clone();

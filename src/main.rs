@@ -212,6 +212,47 @@ const SHORTCUT_SCRIPT: &str = r##"(() => {
       window.ipc.postMessage(JSON.stringify(Object.assign({type:'shortcut', action}, extra || {})));
     } catch (e) {}
   };
+  // "Add to Chrome" cannot work here: put our own button in its place.
+  if (location.hostname === 'chromewebstore.google.com' && navigator.platform.startsWith('Win')) {
+    const ours = () => {
+      const b = document.createElement('button');
+      b.id = 'kikya-install';
+      b.type = 'button';
+      b.textContent = 'Install in Kikya';
+      b.style.cssText = 'border:0;border-radius:999px;padding:12px 28px;cursor:pointer;white-space:nowrap;'
+        + 'font:600 14px/20px "Segoe UI",system-ui,sans-serif;color:#fff;'
+        + 'background:linear-gradient(135deg,#8b5cf6,#6d28d9);box-shadow:0 4px 14px rgba(109,40,217,.4);'
+        + 'transition:transform .12s,filter .12s';
+      b.onmouseenter = () => { b.style.filter = 'brightness(1.12)'; };
+      b.onmouseleave = () => { b.style.filter = ''; b.style.transform = ''; };
+      b.onmousedown = () => { b.style.transform = 'scale(.96)'; };
+      b.onmouseup = () => { b.style.transform = ''; };
+      b.onclick = (e) => {
+        if (!e.isTrusted || b.disabled) return;
+        window.ipc.postMessage(JSON.stringify({type:'store_install'}));
+        b.disabled = true;
+        b.textContent = 'Downloading…';
+        setTimeout(() => { b.disabled = false; b.textContent = 'Install in Kikya'; }, 8000);
+      };
+      return b;
+    };
+    // The page is a single-page app that re-renders, so look again often. The
+    // guard keeps our own change from counting as a new one.
+    setInterval(() => {
+      const detail = location.pathname.includes('/detail/');
+      let placed = false;
+      document.querySelectorAll('button:not(#kikya-install)').forEach((b) => {
+        if (!/chrome/i.test(b.textContent)) return;
+        if (b.style.display !== 'none') b.style.setProperty('display', 'none', 'important');
+        // The extension's own button sits in the page header section.
+        if (detail && !placed && b.closest('section')) {
+          placed = true;
+          const next = b.nextElementSibling;
+          if (!next || next.id !== 'kikya-install') b.after(ours());
+        }
+      });
+    }, 300);
+  }
   document.addEventListener('keydown', (e) => {
     if (!e.isTrusted) return;
     const ctrl = e.ctrlKey || e.metaKey;
@@ -444,11 +485,23 @@ fn url_arg(args: &[String]) -> Option<String> {
 
 /// Message from a web page. Only our own `data:` pages may steer the browser
 /// with `ntp_navigate`; a website asking for it is dropped.
-pub(crate) fn page_message(scheme: Option<&str>, body: &str) -> Option<String> {
+pub(crate) fn page_message(
+    scheme: Option<&str>,
+    host: Option<&str>,
+    body: &str,
+) -> Option<String> {
     let web = matches!(scheme, Some("http" | "https"));
-    let steering = serde_json::from_str::<serde_json::Value>(body)
-        .is_ok_and(|v| v["type"] == "ntp_navigate");
-    (!(web && steering)).then(|| body.to_string())
+    let kind = serde_json::from_str::<serde_json::Value>(body)
+        .ok()
+        .and_then(|v| v["type"].as_str().map(str::to_string));
+    let allowed = match kind.as_deref() {
+        Some("ntp_navigate") => !web,
+        Some("store_install") => {
+            scheme == Some("https") && host == Some("chromewebstore.google.com")
+        }
+        _ => true,
+    };
+    allowed.then(|| body.to_string())
 }
 
 fn main() {
@@ -809,9 +862,13 @@ mod tests {
     #[test]
     fn websites_cannot_steer_the_browser() {
         let steer = r#"{"type":"ntp_navigate","url":"https://x.example/"}"#;
-        assert!(page_message(Some("https"), steer).is_none());
-        assert!(page_message(Some("data"), steer).is_some());
-        assert!(page_message(Some("https"), r#"{"type":"shortcut"}"#).is_some());
+        assert!(page_message(Some("https"), None, steer).is_none());
+        assert!(page_message(Some("data"), None, steer).is_some());
+        assert!(page_message(Some("https"), None, r#"{"type":"shortcut"}"#).is_some());
+        let install = r#"{"type":"store_install"}"#;
+        let store = Some("chromewebstore.google.com");
+        assert!(page_message(Some("https"), store, install).is_some());
+        assert!(page_message(Some("https"), Some("evil.example"), install).is_none());
     }
 
     #[test]

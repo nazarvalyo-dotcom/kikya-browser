@@ -292,7 +292,7 @@ impl App {
 
     /// Temporarily removes a window from the list so methods can access both
     /// the window state and the app-wide state without borrow conflicts.
-    fn with_win<R>(
+    pub(crate) fn with_win<R>(
         &mut self,
         wid: u64,
         f: impl FnOnce(&mut App, &mut WinCtx) -> R,
@@ -342,7 +342,7 @@ impl App {
 
     // ===================== Layout =====================
 
-    fn apply_layout(&self, w: &mut WinCtx) {
+    pub(crate) fn apply_layout(&self, w: &mut WinCtx) {
         let (width, height) = w.size;
         let inset = Self::frame_inset(w);
         let inner_w = width.saturating_sub(inset * 2).max(10);
@@ -625,7 +625,6 @@ impl App {
                 "canBack": can_back,
                 "canForward": can_forward,
                 "bookmarked": bookmarked,
-                "storePage": cfg!(windows) && w.tabs.iter().any(|t| Some(t.id) == w.active_id && crate::store::id_from_url(&t.url).is_some()),
                 "findOpen": w.find_open,
                 "dlActive": dl_active,
                 "notice": self.notice,
@@ -1444,7 +1443,7 @@ impl App {
             ))
             .with_initialization_script(init_script)
             .with_ipc_handler(move |req: Request<String>| {
-                if let Some(body) = crate::page_message(req.uri().scheme_str(), req.body()) {
+                if let Some(body) = crate::page_message(req.uri().scheme_str(), req.uri().host(), req.body()) {
                     let _ = p_ipc.send_event(AppEvent::PageIpc(id, body));
                 }
             })
@@ -2501,6 +2500,11 @@ impl App {
         };
         let wid = self.window_for_tab(id);
         match v.get("type").and_then(Value::as_str) {
+            Some("store_install") => {
+                if let Some(wid) = wid {
+                    self.store_install(wid, id);
+                }
+            }
             Some("shortcut") => {
                 if let Some(wid) = wid {
                     self.handle_shortcut(wid, &v);
@@ -2803,7 +2807,7 @@ impl App {
             Some("profile_rename") | Some("profile_delete") => self.change_profile(&v),
             Some("sync_folder") | Some("sync_auto") => self.change_sync(&v),
             Some(t) if t.starts_with("account_") => self.account_action(&v),
-            Some(t) if t.starts_with("store_") => self.store_action(wid, &v),
+            Some(t) if t.starts_with("store_") => self.store_action(&v),
             Some("extension_open") => self.open_extension(wid, v["id"].as_str().unwrap_or("")),
             Some("clear_downloads") => {
                 self.downloads.retain(|d| d.status == "downloading");
