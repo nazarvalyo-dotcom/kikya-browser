@@ -169,7 +169,12 @@ pub(crate) fn sync_now(
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok());
 
-    if let Some(remote) = remote {
+    // Entries are merged from any bundle but the one we wrote ourselves: that
+    // would resurrect bookmarks and history the user has just deleted. A slow
+    // cloud folder may deliver an older bundle late, so "not ours" is enough.
+    if let Some(remote) = remote
+        && to_millis(remote.exported_at) != last_sync
+    {
         if to_millis(remote.exported_at) > last_sync
             && let Some(rs) = remote.settings
         {

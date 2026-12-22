@@ -9,10 +9,18 @@
   button:active,.item:active,.card:active{background:var(--control-bg-hover)}
   button:disabled{opacity:.35}
   svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
-  #scrim{flex:1;min-height:0;background:rgba(0,0,0,.5)}
-  body:not(.open) #scrim,body:not(.open) #sheet{display:none}
-  #sheet{flex:0 1 auto;max-height:82%;display:flex;flex-direction:column;background:var(--md-surface);
+  #scrim{position:fixed;inset:0 0 108px;background:rgba(0,0,0,.5);opacity:0;visibility:hidden;
+    transition:opacity .22s,visibility 0s .22s}
+  body.open #scrim{opacity:1;visibility:visible;transition:opacity .22s}
+  #sheet{position:fixed;left:0;right:0;bottom:108px;max-height:calc(82% - 90px);visibility:hidden;transform:translateY(105%);
+    transition:transform .22s cubic-bezier(.4,0,1,1),visibility 0s .22s;display:flex;flex-direction:column;background:var(--md-surface);
     border:1px solid var(--glass-border-strong);border-bottom:0;border-radius:24px 24px 0 0;box-shadow:var(--shadow-panel)}
+  body.open #sheet{visibility:visible;transform:none;transition:transform .28s cubic-bezier(.2,.8,.2,1)}
+  body.open #panelList.fresh{animation:rise .24s cubic-bezier(.2,.8,.2,1)}
+  @keyframes rise{from{opacity:0;transform:translateY(14px)}}
+  button,.item,.cell,.card{transition:transform .12s,background-color .15s,opacity .15s}
+  button:active,.cell:active,.card:active{transform:scale(.94)}
+  body.a-off *{transition:none!important;animation:none!important}
   #grab{width:40px;height:4px;border-radius:2px;background:var(--md-outline-var);margin:8px auto 0}
   #head{display:flex;align-items:center;gap:10px;padding:8px 12px 6px 18px;font-weight:650;font-size:17px}
   #head img{width:26px;height:26px}
@@ -84,7 +92,7 @@
 (function(){
   function $(id){ return document.getElementById(id); }
   function send(o){ window.ipc.postMessage(JSON.stringify(o)); }
-  var curTheme=null, lastThemePayload=null, panelKind=null, cssInputTimer=null, state={};
+  var curTheme=null, lastThemePayload=null, panelKind=null, cssInputTimer=null, state={}, shown=null;
   /*__SHARED_JS__*/
   var RELOAD='M20 12a8 8 0 1 1-2.3-5.6M20 4v5h-5', STOP='M6 6l12 12M18 6L6 18';
   var addr=$('addr'), find=$('findInput'), list=$('panelList');
@@ -99,11 +107,16 @@
     }
     state=s; panelKind=s.sheet;
     document.body.classList.toggle('open', !!s.sheet);
-    $('title').textContent=s.title;
-    if(s.html!==undefined){
+    document.body.classList.toggle('a-off', (curTheme||{}).anim==='off');
+    // A closing sheet keeps its content while it slides away.
+    if(s.sheet) $('title').textContent=s.title;
+    if(s.sheet && s.html!==undefined){
+      var other=s.sheet!==shown; shown=s.sheet;
       list.innerHTML=s.html; list.scrollTop=0;
+      if(other){ list.classList.remove('fresh'); void list.offsetWidth; list.classList.add('fresh'); }
       list.querySelectorAll('.cz-range').forEach(paintRange);
     } else if(themeChanged) syncCustomize();
+    if(!s.sheet) shown=null;
     if(document.activeElement!==addr) addr.value=s.display;
     else if(s.sheet!=='suggest') addr.blur();
     $('lock').style.opacity=s.secure?1:.3;

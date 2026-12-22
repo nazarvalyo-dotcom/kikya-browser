@@ -812,7 +812,9 @@ impl App {
             let sub = download_sub(&it.status, it.size, it.time, now);
             let icon = download_icon(&name);
             let title_attr = if !it.path.is_empty() { &it.path } else { &it.url };
-            let click = if it.path.is_empty() {
+            let click = if it.status == "failed" {
+                format!(" data-ipc=\"{}\"", ipc_attr(json!({"type": "open_url", "url": it.url})))
+            } else if it.path.is_empty() {
                 String::new()
             } else {
                 format!(" data-ipc=\"{}\"", ipc_attr(json!({"type": "open_file", "path": it.path})))
@@ -824,6 +826,10 @@ impl App {
                 esc(&sub),
             ));
         }
+        h.push_str(&format!(
+            "<div class=\"tz-hint\">Click a failed download to try again.</div><div class=\"tz-row\"><button class=\"tz-btn\" data-ipc=\"{}\">Clear list</button></div>",
+            ipc_attr(json!({"type": "clear_downloads"}))
+        ));
         h.push_str(&format!(
             "<div class=\"dl-sep\"></div><div class=\"dl-foot\" data-ipc=\"{}\" title=\"Open downloads folder\"><span>All downloads</span><span class=\"ext\">{ICON_EXT}</span></div>",
             ipc_attr(json!({"type": "open_downloads_folder"}))
@@ -857,9 +863,19 @@ impl App {
                 let name = if name.is_empty() { "Extension" } else { name.as_str() };
                 let ver = if ex.version.is_empty() { "?" } else { ex.version.as_str() };
                 h.push_str(&format!(
-                    "<div class=\"item static\"><span class=\"ti\">{}</span><span class=\"pill\">v{}</span></div>",
+                    "<div class=\"item static\"><span class=\"ti\">{}</span><span class=\"pill\">v{}{}</span></div>",
                     esc(name),
-                    esc(ver)
+                    esc(ver),
+                    if ex.enabled { "" } else { " · off" }
+                ));
+                if !ex.permissions.is_empty() {
+                    h.push_str(&format!("<div class=\"tz-hint\">Permissions: {}</div>", esc(&ex.permissions)));
+                }
+                h.push_str(&format!(
+                    "<div class=\"tz-row\"><button class=\"tz-btn\" data-ipc=\"{}\">{}</button><button class=\"tz-btn\" data-ipc=\"{}\">Remove</button></div>",
+                    ipc_attr(json!({"type": "extension_toggle", "id": ex.id})),
+                    if ex.enabled { "Disable" } else { "Enable" },
+                    ipc_attr(json!({"type": "extension_remove", "id": ex.id})),
                 ));
                 if !ex.description.is_empty() {
                     h.push_str(&format!(
@@ -889,11 +905,16 @@ impl App {
             "<div class=\"tz-row\"><span class=\"tz-lab\">Status</span><span>{}</span><button class=\"tz-btn primary\" data-ipc=\"{}\">Sync now</button></div>\
              <div class=\"tz-row\"><span class=\"tz-lab\">Sync folder</span><span class=\"ur\">{}</span></div>\
              <button class=\"tz-btn\" style=\"margin:4px 12px\" data-ipc=\"{}\">Open sync folder</button>\
-             <div class=\"tz-hint\">Bookmarks, history and preferences are merged through kikya-sync.json in this folder. Point sync_dir in config.txt at OneDrive, Dropbox or Nextcloud to sync across computers.</div>",
+             <div class=\"tz-hint\">Bookmarks, history and preferences are merged through kikya-sync.json in this folder. Use a OneDrive, Dropbox or Nextcloud folder to sync across computers.</div>\
+             <div class=\"tz-row\"><input class=\"tz-inp\" data-field=\"syncDir\" value=\"{}\" placeholder=\"Sync folder path (empty = inside profile)\" spellcheck=\"false\"><button class=\"tz-btn\" data-action=\"send\" data-send=\"sync_folder\">Save</button></div>\
+             <div class=\"tz-row\"><span class=\"tz-lab\">Automatic sync</span><button class=\"tz-btn\" data-ipc=\"{}\">{}</button></div>",
             esc(status),
             ipc_attr(json!({"type": "sync_now"})),
             esc(&dir),
             ipc_attr(json!({"type": "open_sync_folder"})),
+            esc(&self.config.sync_dir),
+            ipc_attr(json!({"type": "sync_auto"})),
+            if self.config.sync_on_start { "On" } else { "Off" },
         )
     }
 
@@ -922,6 +943,22 @@ impl App {
             h.push_str(&row);
         }
         h.push_str("<div class=\"sep\"></div>");
+        for p in &self.profiles {
+            let delete = if p.id == "default" || p.id == self.profile_id {
+                String::new()
+            } else {
+                format!(
+                    "<button class=\"tz-btn\" data-ipc=\"{}\">{}</button>",
+                    ipc_attr(json!({"type": "profile_delete", "id": p.id})),
+                    if self.confirm_delete == p.id { "Delete all data?" } else { "Delete" },
+                )
+            };
+            h.push_str(&format!(
+                "<div class=\"tz-row\"><input class=\"tz-inp\" data-field=\"rename\" value=\"{}\" spellcheck=\"false\"><button class=\"tz-btn\" data-action=\"send\" data-send=\"profile_rename\" data-id=\"{}\">Rename</button>{delete}</div>",
+                esc(&p.name),
+                esc(&p.id),
+            ));
+        }
         h.push_str(
             "<div class=\"tz-row\"><input class=\"tz-inp\" data-field=\"profileName\" placeholder=\"New profile name\" spellcheck=\"false\"><button class=\"tz-btn primary\" data-action=\"create_profile\">Create</button></div>",
         );
@@ -1053,7 +1090,20 @@ impl App {
         // Keep the sync folder updated after bookmark/history/settings changes
         // (debounced together with the normal saves). Session-only saves are
         // not synced. Empty sync_dir resolves to `<profile>/sync`.
-        if data_changed && self.config.sync_on_start {
+        if data_changed && self.config.sync_on_start && self.sync_due.is_none() {
+            self.sync_due = Some(Instant::now() + Duration::from_secs(60));
+        }
+    }
+
+    fn save_downloads(&self) {
+        let skip = self.downloads.len().saturating_sub(200);
+        save_json(&self.profile.join("downloads.json"), &self.downloads[skip..].to_vec());
+    }
+
+    /// Merges local data with the sync folder. Debounced: it reads and writes
+    /// the whole bundle on the UI thread.
+    fn sync_pending(&mut self) {
+        if self.sync_due.take().is_some() {
             let cfg = self.config.clone();
             let mut settings = Settings {
                 lang: self.lang.clone(),
@@ -1262,6 +1312,7 @@ impl App {
             active_id: None,
             size,
             popup_open: false,
+            chrome_focus: false,
             panel_kind: None,
             maximized: false,
             find_open: false,
@@ -1386,7 +1437,9 @@ impl App {
             ))
             .with_initialization_script(init_script)
             .with_ipc_handler(move |req: Request<String>| {
-                let _ = p_ipc.send_event(AppEvent::PageIpc(id, req.body().clone()));
+                if let Some(body) = crate::page_message(req.uri().scheme_str(), req.body()) {
+                    let _ = p_ipc.send_event(AppEvent::PageIpc(id, body));
+                }
             })
             .with_navigation_handler(move |u: String| {
                 let blocked = {
@@ -1934,11 +1987,11 @@ impl App {
         #[cfg(windows)]
         {
             let Some(new_wid) = self.create_window(event_loop) else {
-                self.detach_fallback(src_wid, tab_id);
+                self.detach_fallback(event_loop, src_wid, tab_id);
                 return;
             };
             let Some(new_idx) = self.win_idx(new_wid) else {
-                self.detach_fallback(src_wid, tab_id);
+                self.detach_fallback(event_loop, src_wid, tab_id);
                 return;
             };
             let new_hwnd = {
@@ -2025,13 +2078,12 @@ impl App {
                 Self::destroy_window(w);
             }
         }
-        let _ = event_loop;
-        self.detach_fallback(src_wid, tab_id);
+        self.detach_fallback(event_loop, src_wid, tab_id);
     }
 
-    /// Fallback when live reparenting is unavailable: open a new process with
-    /// the tab URL and close the tab here.
-    fn detach_fallback(&mut self, src_wid: u64, tab_id: u64) {
+    /// Fallback when live reparenting is unavailable: reload the tab URL in
+    /// a new window and close the tab here.
+    fn detach_fallback(&mut self, event_loop: &ActiveEventLoop, src_wid: u64, tab_id: u64) {
         let Some(idx) = self.win_idx(src_wid) else { return };
         let url = match self.windows[idx].tabs.iter().find(|t| t.id == tab_id) {
             Some(t) => {
@@ -2043,24 +2095,19 @@ impl App {
             }
             None => return,
         };
-        let spawned = std::env::current_exe().and_then(|exe| {
-            std::process::Command::new(exe)
-                .arg(&url)
-                .spawn()
-                .map(|_| ())
-        });
-        match spawned {
-            Ok(()) => {
-                if self.windows[idx].tabs.len() <= 1 {
-                    self.create_tab(src_wid, None);
-                }
-                self.close_tab(src_wid, tab_id);
-            }
-            Err(e) => {
-                self.notice = format!("Could not open the tab in a new window: {e}");
-                self.push_state_all();
-            }
+        // In this process: a second process on the same profile would only
+        // hand the URL back to us.
+        let Some(new_wid) = self.create_window(event_loop) else {
+            self.notice = "Could not open the tab in a new window.".into();
+            self.push_state_all();
+            return;
+        };
+        self.create_tab(new_wid, Some(url));
+        let only = self.win_idx(src_wid).is_some_and(|i| self.windows[i].tabs.len() <= 1);
+        if only {
+            self.create_tab(src_wid, None);
         }
+        self.close_tab(src_wid, tab_id);
     }
 
     // ===================== Theme / language =====================
@@ -2342,6 +2389,53 @@ impl App {
                 self.push_state_all();
             }
         }
+    }
+
+    fn change_extension(&mut self, v: &Value) {
+        let id = v["id"].as_str().unwrap_or("");
+        let result = if v["type"] == "extension_remove" {
+            extensions::remove(&self.profile, id)
+        } else {
+            let enable = self.extensions.iter().any(|x| x.id == id && !x.enabled);
+            extensions::set_enabled(&self.profile, id, enable)
+        };
+        self.notice = match result {
+            Ok(()) => "Restart the browser to apply the change.".into(),
+            Err(e) => format!("Extension: {e}"),
+        };
+        self.extensions = extensions::scan(&self.profile);
+        self.push_state_all();
+    }
+
+    fn change_profile(&mut self, v: &Value) {
+        let id = v["id"].as_str().unwrap_or("").to_string();
+        let result = if v["type"] == "profile_rename" {
+            profiles::rename_profile(&self.base_profile, &id, v["value"].as_str().unwrap_or(""))
+        } else if self.confirm_delete != id {
+            self.confirm_delete = id;
+            Ok(())
+        } else {
+            self.confirm_delete.clear();
+            profiles::delete_profile(&self.base_profile, &id, &self.profile_id)
+        };
+        if let Err(e) = result {
+            self.notice = e;
+        }
+        self.profiles = profiles::load_profiles(&self.base_profile);
+        self.push_state_all();
+    }
+
+    fn change_sync(&mut self, v: &Value) {
+        if v["type"] == "sync_auto" {
+            self.config.sync_on_start = !self.config.sync_on_start;
+        } else {
+            self.config.sync_dir = v["value"].as_str().unwrap_or("").replace(['\r', '\n'], "");
+        }
+        self.notice = match self.config.write_default(&self.config_path) {
+            Ok(()) => "Sync settings saved.".into(),
+            Err(e) => format!("Could not save settings: {e}"),
+        };
+        self.push_state_all();
     }
 
     fn install_extension(&mut self, _wid: u64, path: &str) {
@@ -2667,7 +2761,26 @@ impl App {
             Some("navigate") | Some("open_url") => {
                 if let Some(u) = v.get("url").and_then(Value::as_str) {
                     self.navigate_active(wid, u);
+                    // Typing continues on the page, not in the address bar.
+                    if let Some(idx) = self.win_idx(wid) {
+                        let w = &self.windows[idx];
+                        if let Some(e) = w.tabs.iter().find(|t| Some(t.id) == w.active_id).and_then(|t| t.engine.as_ref()) {
+                            e.focus();
+                        }
+                    }
                 }
+            }
+            Some("chrome_focus") => {
+                let on = v.get("on").and_then(Value::as_bool).unwrap_or(false);
+                self.with_win(wid, |_app, w| w.chrome_focus = on);
+            }
+            Some("extension_toggle") | Some("extension_remove") => self.change_extension(&v),
+            Some("profile_rename") | Some("profile_delete") => self.change_profile(&v),
+            Some("sync_folder") | Some("sync_auto") => self.change_sync(&v),
+            Some("clear_downloads") => {
+                self.downloads.retain(|d| d.status == "downloading");
+                self.save_downloads();
+                self.push_state_all();
             }
             Some("home") => {
                 let home = self.config.home_target();
@@ -2921,6 +3034,13 @@ impl App {
             std::fs::metadata(&final_path).map(|m| m.len()).unwrap_or(0)
         };
         let now = now_epoch();
+        // The name was reserved with an empty file; do not leave it behind.
+        if !ok {
+            let reserved = idx.map(|i| self.downloads[i].path.clone()).unwrap_or(final_path.clone());
+            if std::fs::metadata(&reserved).is_ok_and(|m| m.is_file() && m.len() == 0) {
+                let _ = std::fs::remove_file(&reserved);
+            }
+        }
         if let Some(item) = idx.and_then(|i| self.downloads.get_mut(i)) {
             item.status = status.into();
             if !final_path.is_empty() {
@@ -2937,6 +3057,7 @@ impl App {
                 time: now,
             });
         }
+        self.save_downloads();
         self.push_state_all();
     }
 
@@ -3231,6 +3352,16 @@ impl ApplicationHandler<AppEvent> for App {
                     self.push_state(wid);
                 }
             }
+            WindowEvent::Focused(true) => {
+                // Keys would otherwise go to the bare window after Alt+Tab.
+                let w = &self.windows[widx];
+                if !w.chrome_focus
+                    && !w.popup_open
+                    && let Some(e) = w.tabs.iter().find(|t| Some(t.id) == w.active_id).and_then(|t| t.engine.as_ref())
+                {
+                    e.focus();
+                }
+            }
             WindowEvent::CloseRequested => {
                 let empty = self.close_window(wid);
                 if empty {
@@ -3246,6 +3377,17 @@ impl ApplicationHandler<AppEvent> for App {
         match event {
             AppEvent::Ipc(wid, body) => self.handle_ipc(wid, &body),
             AppEvent::PageIpc(id, body) => self.handle_page_ipc(id, &body),
+            AppEvent::Open(url) => {
+                if let Some(wid) = self.windows.first().map(|w| w.id) {
+                    let window = self.windows[0].window.clone();
+                    window.set_minimized(false);
+                    window.focus_window();
+                    if let Some(url) = url {
+                        let url = normalize_url_with(&url, &self.config, None);
+                        self.create_tab(wid, Some(url));
+                    }
+                }
+            }
             AppEvent::Navigated(id, url) => self.handle_navigated(id, url),
             AppEvent::TitleChanged(id, title) => self.handle_title_changed(id, title),
             AppEvent::PageLoad(id, started) => self.handle_page_load(id, started),
@@ -3366,6 +3508,7 @@ impl ApplicationHandler<AppEvent> for App {
                     size: 0,
                     time: now_epoch(),
                 });
+                self.save_downloads();
                 self.push_state_all();
             }
             AppEvent::DownloadCompleted(url, path, ok) => {
@@ -3408,6 +3551,11 @@ impl ApplicationHandler<AppEvent> for App {
         }
     }
 
+    fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+        self.flush_saves_now();
+        self.sync_pending();
+    }
+
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         #[cfg(target_os = "linux")]
         while gtk::events_pending() {
@@ -3417,6 +3565,9 @@ impl ApplicationHandler<AppEvent> for App {
         if self.state_due.map(|t| now >= t).unwrap_or(false) {
             self.state_due = None;
             self.push_pending_now();
+        }
+        if self.sync_due.is_some_and(|t| now >= t) {
+            self.sync_pending();
         }
         if self.saves_due.map(|t| now >= t).unwrap_or(false) {
             self.saves_due = None;
@@ -3430,7 +3581,7 @@ impl ApplicationHandler<AppEvent> for App {
             }
         }
         let mut next: Option<Instant> = None;
-        for t in [self.state_due, self.saves_due, self.tick_due]
+        for t in [self.state_due, self.saves_due, self.tick_due, self.sync_due]
             .into_iter()
             .flatten()
         {

@@ -64,6 +64,10 @@ public class MainActivity extends Activity {
     private FrameLayout content;
     private WebView chrome;
     private long createdTab;
+    private int barHeight;
+    /** Shrinks the UI back to the bars once the sheet has slid away. */
+    private final Runnable shrinkChrome = () -> chrome.setLayoutParams(
+            new FrameLayout.LayoutParams(-1, barHeight, android.view.Gravity.BOTTOM));
 
     private ValueCallback<Uri[]> pendingFiles;
     private Uri cameraPhoto;
@@ -115,6 +119,13 @@ public class MainActivity extends Activity {
     public void onBackPressed() {
         if (fullscreen != null) leaveFullscreen();
         else send(event("sys_back", 0));
+    }
+
+    @Override
+    protected void onStop() {
+        super.onStop();
+        // Sign-ins must survive the system killing the app in the background.
+        CookieManager.getInstance().flush();
     }
 
     @Override
@@ -172,11 +183,17 @@ public class MainActivity extends Activity {
                 chrome.evaluateJavascript(c.getString("js"), null);
                 break;
             case "chrome": {
-                int bars = dp(c.getInt("height"));
-                chrome.setLayoutParams(new FrameLayout.LayoutParams(
-                        -1, c.getBoolean("full") ? -1 : bars, android.view.Gravity.BOTTOM));
+                barHeight = dp(c.getInt("height"));
+                chrome.removeCallbacks(shrinkChrome);
+                if (c.getBoolean("full")) {
+                    chrome.setLayoutParams(new FrameLayout.LayoutParams(-1, -1));
+                } else if (chrome.getHeight() > barHeight) {
+                    chrome.postDelayed(shrinkChrome, 240);
+                } else {
+                    shrinkChrome.run();
+                }
                 FrameLayout.LayoutParams p = new FrameLayout.LayoutParams(-1, -1);
-                p.bottomMargin = bars;
+                p.bottomMargin = barHeight;
                 content.setLayoutParams(p);
                 break;
             }
@@ -202,6 +219,10 @@ public class MainActivity extends Activity {
             case "show":
                 for (Map.Entry<Long, WebView> e : tabs.entrySet()) {
                     boolean active = e.getKey() == id;
+                    if (active && e.getValue().getVisibility() != View.VISIBLE) {
+                        e.getValue().setAlpha(0f);
+                        e.getValue().animate().alpha(1f).setDuration(180);
+                    }
                     e.getValue().setVisibility(active ? View.VISIBLE : View.GONE);
                     if (active) e.getValue().onResume();
                     else e.getValue().onPause();

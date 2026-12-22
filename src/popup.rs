@@ -135,7 +135,9 @@ impl PopupFactory {
                 })
                 .with_initialization_script(self.init_script.clone())
                 .with_ipc_handler(move |req: Request<String>| {
-                    let _ = p_ipc.send_event(AppEvent::PageIpc(id, req.body().clone()));
+                    if let Some(body) = crate::page_message(req.uri().scheme_str(), req.body()) {
+                    let _ = p_ipc.send_event(AppEvent::PageIpc(id, body));
+                }
                 })
                 .with_navigation_handler(move |u: String| {
                     let blocked = {

@@ -676,6 +676,12 @@
     if(action){
       var act=action.dataset.action;
       if(act==='close_panel'){ closePanel(); return; }
+      if(action.dataset.send){
+        var row=action.closest('.tz-row');
+        var box=row && row.querySelector('[data-field]');
+        send({type:action.dataset.send, id:action.dataset.id||'', value:box?box.value.trim():''});
+        return;
+      }
       if(act==='install_ext' || act==='create_profile'){
         var row=action.closest('.tz-row');
         var inp=row && row.querySelector('[data-field]');
@@ -1111,24 +1117,31 @@
     var i=0; state.tabs.forEach(function(t,k){ if(t.id===state.activeId) i=k; });
     var nx=state.tabs[(i+dir+n)%n]; if(nx) send({type:'activate_tab', id:nx.id});
   }
+  // Lets the host keep keyboard focus here when the window is re-activated.
+  function typing(t){ return !!t && (t.tagName==='INPUT' || t.tagName==='TEXTAREA'); }
+  document.addEventListener('focusin', function(e){ if(typing(e.target)) send({type:'chrome_focus', on:true}); });
+  document.addEventListener('focusout', function(e){ if(typing(e.target)) send({type:'chrome_focus', on:false}); });
   document.addEventListener('keydown', function(e){
-    var ctrl=e.ctrlKey||e.metaKey;
-    if(ctrl && (e.key==='l'||e.key==='L')){ e.preventDefault(); addrDirty=false; addr.value=state.address||''; addr.focus(); addr.select(); }
-    else if(ctrl && e.shiftKey && (e.key==='T')){ e.preventDefault(); send({type:'reopen_closed'}); }
-    else if(ctrl && (e.key==='t'||e.key==='T')){ e.preventDefault(); send({type:'new_tab'}); }
-    else if(ctrl && (e.key==='f'||e.key==='F')){ e.preventDefault(); send({type:'find_open'}); }
-    else if(ctrl && (e.key==='='||e.key==='+')){ e.preventDefault(); send({type:'zoom_in'}); }
-    else if(ctrl && e.key==='-'){ e.preventDefault(); send({type:'zoom_out'}); }
-    else if(ctrl && e.key==='0'){ e.preventDefault(); send({type:'zoom_reset'}); }
-    else if(ctrl && (e.key==='r'||e.key==='R')){ e.preventDefault(); send({type:'reload'}); }
-    else if(ctrl && (e.key==='w'||e.key==='W')){ e.preventDefault();
+    // AltGr arrives as Ctrl+Alt and types characters.
+    var ctrl=(e.ctrlKey&&!e.altKey)||e.metaKey;
+    var key=e.key||'';
+    if(key.length===1 && !/[A-Za-z0-9=+-]/.test(key) && /^Key[A-Z]$/.test(e.code||'')) key=e.shiftKey?e.code[3]:e.code[3].toLowerCase();
+    if(ctrl && (key==='l'||key==='L')){ e.preventDefault(); addrDirty=false; addr.value=state.address||''; addr.focus(); addr.select(); }
+    else if(ctrl && e.shiftKey && (key==='T')){ e.preventDefault(); send({type:'reopen_closed'}); }
+    else if(ctrl && (key==='t'||key==='T')){ e.preventDefault(); send({type:'new_tab'}); }
+    else if(ctrl && (key==='f'||key==='F')){ e.preventDefault(); send({type:'find_open'}); }
+    else if(ctrl && (key==='='||key==='+')){ e.preventDefault(); send({type:'zoom_in'}); }
+    else if(ctrl && key==='-'){ e.preventDefault(); send({type:'zoom_out'}); }
+    else if(ctrl && key==='0'){ e.preventDefault(); send({type:'zoom_reset'}); }
+    else if(ctrl && (key==='r'||key==='R')){ e.preventDefault(); send({type:'reload'}); }
+    else if(ctrl && (key==='w'||key==='W')){ e.preventDefault();
       var act=state.tabs.find(function(t){return t.id===state.activeId;});
       if(act) send({type:'close_tab', id:act.id}); }
-    else if(ctrl && (e.key==='h'||e.key==='H')){ e.preventDefault(); send({type:'home'}); }
-    else if(ctrl && (e.key==='d'||e.key==='D')){ e.preventDefault(); send({type:'toggle_bookmark'}); }
+    else if(ctrl && (key==='h'||key==='H')){ e.preventDefault(); send({type:'home'}); }
+    else if(ctrl && (key==='d'||key==='D')){ e.preventDefault(); send({type:'toggle_bookmark'}); }
     else if(ctrl && e.key==='Tab'){ e.preventDefault(); cycleTab(e.shiftKey?-1:1); }
-    else if(ctrl && e.key>='1' && e.key<='9'){ e.preventDefault();
-      var num=parseInt(e.key,10);
+    else if(ctrl && key>='1' && key<='9'){ e.preventDefault();
+      var num=parseInt(key,10);
       var idx=(num===9) ? state.tabs.length-1 : num-1;
       var tgt=state.tabs[idx]; if(tgt) send({type:'activate_tab', id:tgt.id}); }
     else if(e.altKey && e.key==='ArrowLeft'){ send({type:'back'}); }

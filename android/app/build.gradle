@@ -7,8 +7,8 @@ android {
         applicationId "io.github.kikya.browser"
         minSdk 29
         targetSdk 35
-        versionCode 4
-        versionName "1.0.1"
+        versionCode 5
+        versionName "1.1.0"
         // CI also builds x86_64 to run the app in an emulator.
         ndk { abiFilters((project.findProperty("abi") ?: "arm64-v8a").toString()) }
     }

@@ -161,6 +161,41 @@ pub(crate) fn remember_profile(base: &Path, id: &str) {
     let _ = std::fs::write(base.join("last_profile"), id);
 }
 
+pub(crate) fn rename_profile(base: &Path, id: &str, name: &str) -> Result<(), String> {
+    let name = name.trim();
+    if name.is_empty() || name.chars().count() > 40 {
+        return Err("Enter a name of up to 40 characters".into());
+    }
+    let mut list = load_profiles(base);
+    let profile = list.iter_mut().find(|p| p.id == id).ok_or("Unknown profile")?;
+    profile.name = name.to_string();
+    save_profiles(base, &list);
+    Ok(())
+}
+
+/// Removes a profile with all its data. The default profile is the base folder
+/// itself and the current one is in use, so neither can be deleted.
+pub(crate) fn delete_profile(base: &Path, id: &str, current: &str) -> Result<(), String> {
+    let mut list = load_profiles(base);
+    if id == "default" || id == current || !list.iter().any(|p| p.id == id) || sanitize_id(id) != id {
+        return Err("This profile cannot be deleted".into());
+    }
+    let dir = profile_dir_for(base, id);
+    // A profile that is open in another window keeps its lock file busy.
+    if dir.join("instance.lock").exists()
+        && std::fs::File::options()
+            .write(true)
+            .open(dir.join("instance.lock"))
+            .is_ok_and(|f| f.try_lock().is_err())
+    {
+        return Err("Close that profile first".into());
+    }
+    std::fs::remove_dir_all(&dir).map_err(|e| format!("Could not delete profile: {e}"))?;
+    list.retain(|p| p.id != id);
+    save_profiles(base, &list);
+    Ok(())
+}
+
 pub(crate) fn create_profile(base: &Path, name: &str) -> Result<ProfileInfo, String> {
     let name = name.trim();
     if name.is_empty() {

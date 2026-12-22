@@ -43,6 +43,7 @@ mod config;
 mod engine;
 mod extensions;
 mod platform;
+mod instance;
 mod popup;
 mod profiles;
 mod security;
@@ -210,10 +211,13 @@ const SHORTCUT_SCRIPT: &str = r##"(() => {
     } catch (e) {}
   };
   document.addEventListener('keydown', (e) => {
+    if (!e.isTrusted) return;
     const ctrl = e.ctrlKey || e.metaKey;
     let action = null, extra = null;
     if (ctrl && !e.altKey) {
-      const k = (e.key || '').toLowerCase();
+      let k = (e.key || '').toLowerCase();
+      // Cyrillic and other non-Latin layouts: fall back to the physical key.
+      if (k.length === 1 && !/[a-z0-9=+-]/.test(k) && /^Key[A-Z]$/.test(e.code || '')) k = e.code[3].toLowerCase();
       const m = /^Digit([1-9])$/.exec(e.code || '');
       if (k === 'l') action = 'focus_addr';
       else if (k === 't' && e.shiftKey) action = 'reopen_closed';
@@ -278,6 +282,8 @@ enum AppEvent {
     Ipc(u64, String),
     /// Message from page JS of a specific tab.
     PageIpc(u64, String),
+    /// The browser was launched again: show the window and open the URL.
+    Open(Option<String>),
     Navigated(u64, String),
     TitleChanged(u64, String),
     PageLoad(u64, bool),
@@ -326,6 +332,8 @@ pub(crate) struct WinCtx {
     pub(crate) active_id: Option<u64>,
     pub(crate) size: (u32, u32),
     pub(crate) popup_open: bool,
+    /// A text field of the browser UI has the keyboard.
+    pub(crate) chrome_focus: bool,
     /// Which chrome panel is currently open (rendered to HTML in Rust).
     pub(crate) panel_kind: Option<String>,
     pub(crate) maximized: bool,
@@ -374,6 +382,10 @@ struct App {
     bookmarks: Vec<Entry>,
     history: Vec<Entry>,
     downloads: Vec<DownloadItem>,
+    /// Profile waiting for the second "Delete" click.
+    confirm_delete: String,
+    /// Local data changed and has not reached the sync folder yet.
+    sync_due: Option<Instant>,
     down_dir: PathBuf,
     zoom_levels: BTreeMap<String, f32>,
     initial_url: Option<String>,
@@ -406,6 +418,31 @@ struct App {
     started: bool,
 }
 
+/// Optional URL argument (skips `--profile <id>` and other flags).
+fn url_arg(args: &[String]) -> Option<String> {
+    let mut i = 1;
+    while i < args.len() {
+        if args[i] == "--profile" {
+            i += 2;
+            continue;
+        }
+        if !args[i].starts_with('-') {
+            return Some(args[i].clone());
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Message from a web page. Only our own `data:` pages may steer the browser
+/// with `ntp_navigate`; a website asking for it is dropped.
+pub(crate) fn page_message(scheme: Option<&str>, body: &str) -> Option<String> {
+    let web = matches!(scheme, Some("http" | "https"));
+    let steering = serde_json::from_str::<serde_json::Value>(body)
+        .is_ok_and(|v| v["type"] == "ntp_navigate");
+    (!(web && steering)).then(|| body.to_string())
+}
+
 fn main() {
     #[cfg(target_os = "linux")]
     {
@@ -430,7 +467,18 @@ fn main() {
     profiles::remember_profile(&base, &profile_id);
     let _ = std::fs::create_dir_all(&profile);
     let _ = std::fs::create_dir_all(profile.join(WEB_DATA_SUBDIR));
+    // Before anything reads or writes the profile.
+    let mut guard = match instance::claim(&profile, url_arg(&args).as_deref()) {
+        instance::Claim::Forwarded => return,
+        instance::Claim::Owner(guard) => Some(guard),
+        instance::Claim::Unguarded => None,
+    };
     let ext_dir = extensions::ensure_dir(&profile);
+    let mut downloads: Vec<DownloadItem> = load_json(&profile.join("downloads.json"));
+    // Whatever was still running when the browser stopped did not finish.
+    for d in downloads.iter_mut().filter(|d| d.status == "downloading") {
+        d.status = "failed".into();
+    }
 
     let config_path = profile.join("config.txt");
     let config = Config::load_or_create(&config_path);
@@ -473,27 +521,7 @@ fn main() {
         _ => (Vec::new(), 0),
     };
 
-    // Locate an optional URL argument (skip --profile <id> and flags).
-    let mut initial_url: Option<String> = None;
-    {
-        let mut i = 1;
-        while i < args.len() {
-            let a = &args[i];
-            if a == "--profile" {
-                i += 2;
-                continue;
-            }
-            if a.starts_with("--") {
-                i += 1;
-                continue;
-            }
-            if !a.starts_with('-') {
-                initial_url = Some(a.clone());
-                break;
-            }
-            i += 1;
-        }
-    }
+    let initial_url = url_arg(&args);
 
     let lang = if !settings.lang.is_empty() {
         sanitize_lang(&settings.lang)
@@ -526,6 +554,12 @@ fn main() {
     event_loop_builder.with_x11();
     let event_loop = event_loop_builder.build().expect("create event loop");
     let proxy = event_loop.create_proxy();
+    if let Some(guard) = &mut guard {
+        let opened = proxy.clone();
+        guard.serve(move |url| {
+            let _ = opened.send_event(AppEvent::Open(url));
+        });
+    }
 
     let tick_due = if config.suspend_inactive_seconds > 0 {
         Some(Instant::now() + Duration::from_secs(5))
@@ -555,7 +589,9 @@ fn main() {
         extensions_loaded: false,
         bookmarks,
         history,
-        downloads: Vec::new(),
+        downloads,
+        confirm_delete: String::new(),
+        sync_due: None,
         down_dir: downloads_dir(),
         zoom_levels,
         initial_url,
@@ -738,6 +774,32 @@ mod tests {
         ];
         let ntp = ntp_html(&bookmarks, &history, &theme, &cfg);
         assert_eq!(ntp.matches("class=\"recent-row\"").count(), 2);
+    }
+
+    #[test]
+    fn deleted_bookmarks_stay_deleted_after_the_next_sync() {
+        let profile = std::env::temp_dir().join(format!("kikya-sync-del-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&profile);
+        std::fs::create_dir_all(&profile).unwrap();
+        let cfg = Config::default();
+        let mut bookmarks: Vec<Entry> = vec![serde_json::from_value(
+            json!({"url": "https://a.example/", "title": "A", "zoom": 0.0}),
+        )
+        .unwrap()];
+        let (mut history, mut settings) = (Vec::new(), Settings::default());
+        sync::sync_now(&profile, &cfg, &mut bookmarks, &mut history, &mut settings).unwrap();
+        bookmarks.clear();
+        sync::sync_now(&profile, &cfg, &mut bookmarks, &mut history, &mut settings).unwrap();
+        assert!(bookmarks.is_empty());
+        let _ = std::fs::remove_dir_all(&profile);
+    }
+
+    #[test]
+    fn websites_cannot_steer_the_browser() {
+        let steer = r#"{"type":"ntp_navigate","url":"https://x.example/"}"#;
+        assert!(page_message(Some("https"), steer).is_none());
+        assert!(page_message(Some("data"), steer).is_some());
+        assert!(page_message(Some("https"), r#"{"type":"shortcut"}"#).is_some());
     }
 
     #[test]
