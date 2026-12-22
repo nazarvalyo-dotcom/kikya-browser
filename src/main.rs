@@ -44,6 +44,7 @@ mod engine;
 mod extensions;
 mod platform;
 mod account;
+mod store;
 mod instance;
 mod popup;
 mod profiles;
@@ -287,6 +288,8 @@ enum AppEvent {
     Open(Option<String>),
     /// A request to the Kikya Account server finished.
     Cloud(Box<account::Reply>),
+    /// A Chrome Web Store download or update check finished.
+    Store(Box<store::Reply>),
     Navigated(u64, String),
     TitleChanged(u64, String),
     PageLoad(u64, bool),
@@ -388,6 +391,7 @@ struct App {
     /// Profile waiting for the second "Delete" click.
     confirm_delete: String,
     account: account::Account,
+    store: store::Store,
     /// Local data changed and has not reached the sync folder yet.
     sync_due: Option<Instant>,
     down_dir: PathBuf,
@@ -477,6 +481,7 @@ fn main() {
         instance::Claim::Owner(guard) => Some(guard),
         instance::Claim::Unguarded => None,
     };
+    store::apply_updates(&profile);
     let ext_dir = extensions::ensure_dir(&profile);
     let mut downloads: Vec<DownloadItem> = load_json(&profile.join("downloads.json"));
     // Whatever was still running when the browser stopped did not finish.
@@ -597,6 +602,7 @@ fn main() {
         downloads,
         confirm_delete: String::new(),
         account,
+        store: Default::default(),
         sync_due: None,
         down_dir: downloads_dir(),
         zoom_levels,

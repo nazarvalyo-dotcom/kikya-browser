@@ -10,6 +10,9 @@ winit = "0.30.13"
 wry = "0.58.2"
 ureq = "3"
 kikya-cloud = { path = "cloud" }
+# Chrome Web Store packages: signature check (already linked through TLS) and unzip.
+ring = "0.17"
+zip = { version = "2", default-features = false, features = ["deflate"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 
 [target.'cfg(windows)'.build-dependencies]

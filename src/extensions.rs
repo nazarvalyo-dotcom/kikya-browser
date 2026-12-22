@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 
 #[derive(Clone, Serialize, Deserialize, Debug)]
 pub(crate) struct ExtensionInfo {
+    /// Popup or options page, empty if it has neither.
+    pub(crate) page: String,
     pub(crate) enabled: bool,
     /// Permissions requested in the manifest, comma separated.
     pub(crate) permissions: String,
@@ -102,6 +104,14 @@ pub(crate) fn scan(profile: &Path) -> Vec<ExtensionInfo> {
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .to_string();
+        // Store packages keep names and descriptions in their locale files.
+        let (name, description) = match &manifest {
+            Some(m) => (
+                crate::store::localized(&path, m, &name),
+                crate::store::localized(&path, m, &description),
+            ),
+            None => (name, description),
+        };
         let permissions = ["permissions", "host_permissions"]
             .iter()
             .filter_map(|key| manifest.as_ref()?.get(*key)?.as_array())
@@ -109,7 +119,17 @@ pub(crate) fn scan(profile: &Path) -> Vec<ExtensionInfo> {
             .filter_map(|v| v.as_str())
             .collect::<Vec<_>>()
             .join(", ");
+        let path = e.path();
+        let text = |v: &serde_json::Value| v.as_str().unwrap_or("").to_string();
+        let page = manifest.as_ref().map(|m| {
+            [&m["action"]["default_popup"], &m["browser_action"]["default_popup"], &m["options_ui"]["page"], &m["options_page"]]
+                .into_iter()
+                .map(text)
+                .find(|p| !p.is_empty())
+                .unwrap_or_default()
+        });
         out.push(ExtensionInfo {
+            page: page.unwrap_or_default().trim_start_matches('/').to_string(),
             enabled,
             permissions,
             id,

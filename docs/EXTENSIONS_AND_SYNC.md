@@ -17,16 +17,19 @@ Sources: [AddBrowserExtensionAsync](https://learn.microsoft.com/en-us/dotnet/api
 Conclusion: Chrome-level extension support is not reachable on WebView2, and
 not at all on Android System WebView.
 
-## Possible path
+## Chrome Web Store on WebView2 (implemented, Windows)
 
-1. Stay on WebView2 and add CRX installation: download, verify the CRX3
-   signature against the extension id, unpack, load through
-   `ICoreWebView2Profile7`, check for updates. Extensions that rely on browser
-   UI or missing APIs will still not work. Google's terms for downloading from
-   the store outside Chrome need to be checked first.
-2. Before any engine change, prototype CEF (Chrome style) and check: the custom
-   toolbar, tab tear-off, downloads, permissions, SmartScreen replacement,
-   profile migration, installer size, and which extensions actually run.
+`src/store.rs`: an "Install in Kikya" button on store pages, CRX3 signature
+check against the extension id, consent with the requested permissions, update
+check at startup (applied on the next start; new permissions are never accepted
+silently). Restart needed after installing.
+
+Tested with real packages on 2026-12-22: Dark Reader 4.9.135 runs; uBlock
+Origin Lite 2026.1218.1630 installs but did not block an ad script request.
+Removal takes effect after restart.
+
+Google does not support this for other browsers, and its store terms have not
+been reviewed. Before any engine change, prototype CEF (Chrome style).
 
 ## Sync
 

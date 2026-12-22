@@ -625,6 +625,7 @@ impl App {
                 "canBack": can_back,
                 "canForward": can_forward,
                 "bookmarked": bookmarked,
+                "storePage": cfg!(windows) && w.tabs.iter().any(|t| Some(t.id) == w.active_id && crate::store::id_from_url(&t.url).is_some()),
                 "findOpen": w.find_open,
                 "dlActive": dl_active,
                 "notice": self.notice,
@@ -666,7 +667,7 @@ impl App {
             "history" => render_link_list(self.history.iter().take(80)),
             "downloads" => self.render_downloads(),
             "customize" => crate::theme::customize_panel_html(&self.theme),
-            "extensions" => self.render_extensions(),
+            "extensions" => self.render_store() + &self.render_extensions(),
             "sync" => self.render_account() + &self.render_sync(),
             "profiles" => self.render_profiles(),
             "config" => self.render_config(),
@@ -870,6 +871,12 @@ impl App {
                 ));
                 if !ex.permissions.is_empty() {
                     h.push_str(&format!("<div class=\"tz-hint\">Permissions: {}</div>", esc(&ex.permissions)));
+                }
+                if ex.enabled && !ex.page.is_empty() && crate::store::is_id(&ex.id) {
+                    h.push_str(&format!(
+                        "<div class=\"tz-row\"><button class=\"tz-btn\" data-ipc=\"{}\">Open</button></div>",
+                        ipc_attr(json!({"type": "extension_open", "id": ex.id}))
+                    ));
                 }
                 h.push_str(&format!(
                     "<div class=\"tz-row\"><button class=\"tz-btn\" data-ipc=\"{}\">{}</button><button class=\"tz-btn\" data-ipc=\"{}\">Remove</button></div>",
@@ -2443,6 +2450,19 @@ impl App {
         self.push_state_all();
     }
 
+    /// Opens an extension's popup or options page in a tab, as there is no
+    /// toolbar button for it.
+    fn open_extension(&mut self, wid: u64, id: &str) {
+        let url = self
+            .extensions
+            .iter()
+            .find(|x| x.id == id && x.enabled && !x.page.is_empty())
+            .map(|x| format!("chrome-extension://{}/{}", x.id, x.page));
+        if let Some(url) = url {
+            self.create_tab(wid, Some(url));
+        }
+    }
+
     fn install_extension(&mut self, _wid: u64, path: &str) {
         if !cfg!(windows) {
             self.notice = "Extensions are only supported on Windows (WebView2).".into();
@@ -2783,6 +2803,8 @@ impl App {
             Some("profile_rename") | Some("profile_delete") => self.change_profile(&v),
             Some("sync_folder") | Some("sync_auto") => self.change_sync(&v),
             Some(t) if t.starts_with("account_") => self.account_action(&v),
+            Some(t) if t.starts_with("store_") => self.store_action(wid, &v),
+            Some("extension_open") => self.open_extension(wid, v["id"].as_str().unwrap_or("")),
             Some("clear_downloads") => {
                 self.downloads.retain(|d| d.status == "downloading");
                 self.save_downloads();
@@ -3257,6 +3279,7 @@ impl ApplicationHandler<AppEvent> for App {
             return;
         }
         self.started = true;
+        self.check_extension_updates();
         let Some(wid) = self.create_window(event_loop) else {
             return;
         };
@@ -3384,6 +3407,7 @@ impl ApplicationHandler<AppEvent> for App {
             AppEvent::Ipc(wid, body) => self.handle_ipc(wid, &body),
             AppEvent::PageIpc(id, body) => self.handle_page_ipc(id, &body),
             AppEvent::Cloud(reply) => self.cloud_reply(*reply),
+            AppEvent::Store(reply) => self.store_reply(*reply),
             AppEvent::Open(url) => {
                 if let Some(wid) = self.windows.first().map(|w| w.id) {
                     let window = self.windows[0].window.clone();
