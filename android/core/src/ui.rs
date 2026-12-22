@@ -122,7 +122,7 @@ fn menu(core: &Core) -> String {
     let zoom = core.active_tab().map_or(100, |t| t.zoom);
     let mut h = String::from("<div class=\"grid\">");
     for (label, path, msg, on) in [
-        ("New tab", "M12 5v14M5 12h14", json!({"type": "new_tab"}), false),
+        ("Home", "M4 11l8-7 8 7v9h-5v-6H9v6H4z", json!({"type": "home"}), false),
         ("Bookmarks", "M6 3h12v18l-6-4-6 4z", panel("bookmarks"), false),
         ("History", "M12 7v5l3 2M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5", panel("history"), false),
         ("Downloads", "M12 4v11M7 11l5 5 5-5M5 20h14", panel("downloads"), false),

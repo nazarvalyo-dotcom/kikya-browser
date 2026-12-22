@@ -36,8 +36,8 @@ use util::*;
 
 pub(crate) const HOME_URL: &str = "kikya://home";
 
-/// Height in dp of the bottom bars (address row and navigation row).
-const BAR_HEIGHT: u32 = 108;
+/// Height in dp of the bottom bars (the floating toolbar).
+const BAR_HEIGHT: u32 = 126;
 
 pub(crate) fn is_start_url(url: &str) -> bool {
     let u = url.trim().to_ascii_lowercase();
