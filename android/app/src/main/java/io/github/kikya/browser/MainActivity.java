@@ -183,6 +183,9 @@ public class MainActivity extends Activity {
             case "colors": {
                 int surface = Color.parseColor(c.getString("surface"));
                 root.setBackgroundColor(surface);
+                // Ignored from Android 15 on, where the root shows through.
+                getWindow().setStatusBarColor(surface);
+                getWindow().setNavigationBarColor(surface);
                 int icons = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
                         | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
                 WindowInsetsController bars = getWindow().getInsetsController();

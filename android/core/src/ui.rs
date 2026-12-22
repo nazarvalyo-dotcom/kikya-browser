@@ -56,7 +56,11 @@ pub(crate) fn chrome_html() -> String {
 
 /// The shared start page with the app icon instead of the letter mark.
 pub(crate) fn start_page(bookmarks: &[Entry], history: &[Entry], theme: &Theme, cfg: &Config) -> String {
-    ntp_html(bookmarks, history, theme, cfg).replace(
+    // No keyboard hints or config.txt on a phone.
+    let page = ntp_html(bookmarks, history, theme, cfg)
+        .replace("</head>", "<style>.foot{display:none}</style></head>")
+        .replace(" autofocus ", " ");
+    page.replace(
         "<span class=\"mark\">K</span>",
         &format!("<img src=\"{}\" width=\"40\" height=\"40\" alt=\"\">", icon_uri()),
     )
