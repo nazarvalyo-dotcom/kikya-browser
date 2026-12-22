@@ -1,0 +1,20 @@
+[package]
+name = "kikya-sync-server"
+version = "1.1.0"
+edition = "2024"
+
+[dependencies]
+kikya-cloud = { path = "../cloud" }
+serde = "1"
+serde_json = "1"
+tiny_http = "0.12"
+rusqlite = { version = "0.37", features = ["bundled"] }
+argon2 = "0.5"
+sha2 = "0.10"
+getrandom = "0.3"
+
+[profile.release]
+lto = true
+strip = true
+
+[workspace]

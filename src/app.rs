@@ -162,12 +162,12 @@ const ICON_X: &str = r#"<svg viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10
 const ICON_EXT: &str = r#"<svg viewBox="0 0 24 24"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><path d="M15 3h6v6"/><path d="M10 14 21 3"/></svg>"#;
 
 #[inline]
-fn esc(s: &str) -> String {
+pub(crate) fn esc(s: &str) -> String {
     html_escape(s)
 }
 
 #[inline]
-fn ipc_attr(v: Value) -> String {
+pub(crate) fn ipc_attr(v: Value) -> String {
     esc(&v.to_string())
 }
 
@@ -457,7 +457,7 @@ impl App {
         self.schedule_state_flush(Duration::from_millis(16));
     }
 
-    fn push_state_all(&mut self) {
+    pub(crate) fn push_state_all(&mut self) {
         self.pending_state.clear();
         self.pending_state.extend(self.windows.iter().map(|w| w.id));
         self.schedule_state_flush(Duration::from_millis(16));
@@ -667,7 +667,7 @@ impl App {
             "downloads" => self.render_downloads(),
             "customize" => crate::theme::customize_panel_html(&self.theme),
             "extensions" => self.render_extensions(),
-            "sync" => self.render_sync(),
+            "sync" => self.render_account() + &self.render_sync(),
             "profiles" => self.render_profiles(),
             "config" => self.render_config(),
             "security" => self.render_security(),
@@ -1160,7 +1160,7 @@ impl App {
 
     /// Session snapshot for the current windows (active tab falls back to the
     /// first saved tab of the first window that has restorable tabs).
-    fn current_session(&self) -> Option<Session> {
+    pub(crate) fn current_session(&self) -> Option<Session> {
         let mut entries: Vec<Entry> = Vec::new();
         let mut active: Option<usize> = None;
         for w in &self.windows {
@@ -2195,7 +2195,7 @@ impl App {
         }
     }
 
-    fn refresh_start_tabs(&mut self) {
+    pub(crate) fn refresh_start_tabs(&mut self) {
         let html = ntp_html(&self.bookmarks, &self.history, &self.theme, &self.config);
         let data_url = format!("data:text/html;charset=utf-8,{}", percent_encode_data(&html));
         for w in &mut self.windows {
@@ -2290,6 +2290,28 @@ impl App {
         self.push_state_all();
     }
 
+    /// Puts settings that came from another device into effect and saves
+    /// them. Returns whether the theme changed.
+    pub(crate) fn apply_synced_settings(&mut self, mut settings: Settings) -> bool {
+        let mut theme_changed = false;
+        settings.theme.sanitize_theme();
+        if settings.theme != self.theme {
+            self.theme = settings.theme.clone();
+            theme_changed = true;
+            for w in &self.windows {
+                apply_frame_brush(w.window.as_ref(), &self.theme.surface);
+                apply_rounded_corners(w.window.as_ref(), self.theme.radius);
+            }
+        }
+        if !settings.lang.is_empty() && settings.lang != self.lang {
+            self.apply_language_runtime(&settings.lang);
+        }
+        self.zoom_levels = settings.zoom_levels.clone();
+        save_json(&self.profile.join("settings.json"), &settings);
+        self.dirty_settings = false;
+        theme_changed
+    }
+
     fn sync_now(&mut self, _wid: u64) {
         let mut settings = Settings {
             lang: self.lang.clone(),
@@ -2313,24 +2335,7 @@ impl App {
                 } else {
                     "Synced".into()
                 };
-                let mut theme_changed = false;
-                if s.pulled_settings {
-                    settings.theme.sanitize_theme();
-                    if settings.theme != self.theme {
-                        self.theme = settings.theme.clone();
-                        theme_changed = true;
-                        for w in &self.windows {
-                            apply_frame_brush(w.window.as_ref(), &self.theme.surface);
-                            apply_rounded_corners(w.window.as_ref(), self.theme.radius);
-                        }
-                    }
-                    if !settings.lang.is_empty() && settings.lang != self.lang {
-                        self.apply_language_runtime(&settings.lang);
-                    }
-                    self.zoom_levels = settings.zoom_levels.clone();
-                    save_json(&self.profile.join("settings.json"), &settings);
-                    self.dirty_settings = false;
-                }
+                let theme_changed = s.pulled_settings && self.apply_synced_settings(settings);
                 save_json(&self.profile.join("bookmarks.json"), &self.bookmarks);
                 save_json(&self.profile.join("history.json"), &self.history);
                 if theme_changed || s.added_bookmarks > 0 || s.added_history > 0 {
@@ -2777,6 +2782,7 @@ impl App {
             Some("extension_toggle") | Some("extension_remove") => self.change_extension(&v),
             Some("profile_rename") | Some("profile_delete") => self.change_profile(&v),
             Some("sync_folder") | Some("sync_auto") => self.change_sync(&v),
+            Some(t) if t.starts_with("account_") => self.account_action(&v),
             Some("clear_downloads") => {
                 self.downloads.retain(|d| d.status == "downloading");
                 self.save_downloads();
@@ -3377,6 +3383,7 @@ impl ApplicationHandler<AppEvent> for App {
         match event {
             AppEvent::Ipc(wid, body) => self.handle_ipc(wid, &body),
             AppEvent::PageIpc(id, body) => self.handle_page_ipc(id, &body),
+            AppEvent::Cloud(reply) => self.cloud_reply(*reply),
             AppEvent::Open(url) => {
                 if let Some(wid) = self.windows.first().map(|w| w.id) {
                     let window = self.windows[0].window.clone();
@@ -3566,6 +3573,9 @@ impl ApplicationHandler<AppEvent> for App {
             self.state_due = None;
             self.push_pending_now();
         }
+        if self.account.due.is_some_and(|t| now >= t) {
+            self.cloud_sync();
+        }
         if self.sync_due.is_some_and(|t| now >= t) {
             self.sync_pending();
         }
@@ -3581,7 +3591,7 @@ impl ApplicationHandler<AppEvent> for App {
             }
         }
         let mut next: Option<Instant> = None;
-        for t in [self.state_due, self.saves_due, self.tick_due, self.sync_due]
+        for t in [self.state_due, self.saves_due, self.tick_due, self.sync_due, self.account.due]
             .into_iter()
             .flatten()
         {

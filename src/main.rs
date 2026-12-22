@@ -43,6 +43,7 @@ mod config;
 mod engine;
 mod extensions;
 mod platform;
+mod account;
 mod instance;
 mod popup;
 mod profiles;
@@ -284,6 +285,8 @@ enum AppEvent {
     PageIpc(u64, String),
     /// The browser was launched again: show the window and open the URL.
     Open(Option<String>),
+    /// A request to the Kikya Account server finished.
+    Cloud(Box<account::Reply>),
     Navigated(u64, String),
     TitleChanged(u64, String),
     PageLoad(u64, bool),
@@ -384,6 +387,7 @@ struct App {
     downloads: Vec<DownloadItem>,
     /// Profile waiting for the second "Delete" click.
     confirm_delete: String,
+    account: account::Account,
     /// Local data changed and has not reached the sync folder yet.
     sync_due: Option<Instant>,
     down_dir: PathBuf,
@@ -554,6 +558,7 @@ fn main() {
     event_loop_builder.with_x11();
     let event_loop = event_loop_builder.build().expect("create event loop");
     let proxy = event_loop.create_proxy();
+    let account = account::Account::load(&profile);
     if let Some(guard) = &mut guard {
         let opened = proxy.clone();
         guard.serve(move |url| {
@@ -591,6 +596,7 @@ fn main() {
         history,
         downloads,
         confirm_delete: String::new(),
+        account,
         sync_due: None,
         down_dir: downloads_dir(),
         zoom_levels,

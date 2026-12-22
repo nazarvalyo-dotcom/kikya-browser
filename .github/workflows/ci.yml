@@ -28,3 +28,8 @@ jobs:
 
       - name: Release build
         run: cargo build --release --locked
+
+      - name: Sync server and client tests
+        run: |
+          (cd cloud && cargo test --locked)
+          (cd server && cargo test --locked)

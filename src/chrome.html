@@ -677,6 +677,13 @@
       var act=action.dataset.action;
       if(act==='close_panel'){ closePanel(); return; }
       if(action.dataset.send){
+        var form=action.closest('.tz-form');
+        if(form){
+          var values={};
+          form.querySelectorAll('[data-field]').forEach(function(f){ values[f.dataset.field]=f.value; });
+          send({type:action.dataset.send, id:action.dataset.id||'', values:values});
+          return;
+        }
         var row=action.closest('.tz-row');
         var box=row && row.querySelector('[data-field]');
         send({type:action.dataset.send, id:action.dataset.id||'', value:box?box.value.trim():''});
