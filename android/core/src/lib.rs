@@ -1,7 +1,6 @@
 //! Kikya Browser core for Android. The Java shell owns the WebViews and only
-//! executes commands; tabs, history, bookmarks, theme and URL safety live here,
-//! built from the same modules and the same `chrome.html` as the desktop app.
-//! Protocol: one JSON event in, a JSON array of commands out.
+//! executes commands; tabs, the whole browser UI, history, bookmarks, theme and
+//! URL safety live here. Protocol: one JSON event in, a JSON array of commands out.
 
 #![allow(dead_code)] // shared desktop modules are used only in part
 
@@ -23,10 +22,11 @@ mod util;
 
 mod profiles {
     pub(crate) fn base_profile_dir() -> std::path::PathBuf {
-        // Android passes the app-private directory in the `init` event.
+        // Android passes the app-private directory with every call.
         std::path::PathBuf::new()
     }
 }
+mod ui;
 
 use config::Config;
 use security::SecurityState;
@@ -36,32 +36,47 @@ use util::*;
 
 pub(crate) const HOME_URL: &str = "kikya://home";
 
+/// Height in dp of the bottom bars (address row and navigation row).
+const BAR_HEIGHT: u32 = 108;
+
 pub(crate) fn is_start_url(url: &str) -> bool {
     let u = url.trim().to_ascii_lowercase();
     u == HOME_URL || u == "kikya://newtab" || u == "kikya://start"
 }
-
-const CHROME_HTML: &str = include_str!("../../../src/chrome.html");
-
-/// Touch adjustments on top of the desktop UI: no window controls, larger
-/// close buttons, full-width panels.
-const TOUCH_CSS: &str = "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
-<style>#caption,.edge,#dragspace,#dl{display:none!important}#tabs{overflow-x:auto}\
-.tab{min-width:120px;flex-shrink:0}.tab .x{width:28px;height:28px}\
-#panel{right:8px;width:calc(100vw - 16px)}.item{min-height:44px}</style>";
 
 struct Tab {
     id: u64,
     url: String,
     title: String,
     loading: bool,
+    progress: u64,
     can_back: bool,
     can_forward: bool,
     /// Has a WebView on the Java side.
     live: bool,
     used: u64,
+    zoom: u64,
+    /// The tab whose page opened this one with `window.open`.
+    opener: Option<u64>,
     /// Token of the security warning currently shown, with the blocked URL.
     threat: Option<(String, String)>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone)]
+struct Download {
+    id: i64,
+    name: String,
+    url: String,
+}
+
+/// What the UI already shows, so that only changes are sent to it.
+#[derive(Default)]
+struct Sent {
+    state: String,
+    theme: String,
+    sheet: (String, String),
+    full: Option<bool>,
+    session: String,
 }
 
 struct Core {
@@ -70,43 +85,22 @@ struct Core {
     settings: Settings,
     bookmarks: Vec<Entry>,
     history: Vec<Entry>,
+    downloads: Vec<Download>,
     security: Arc<Mutex<SecurityState>>,
     tabs: Vec<Tab>,
     active: u64,
     next_id: u64,
     clock: u64,
-    panel: Option<String>,
+    /// Open bottom sheet.
+    sheet: Option<String>,
+    /// Text typed in the address bar while the suggestions are open.
+    query: String,
+    /// Link or image address of the long-press sheet.
+    link: String,
+    /// Match counter while the find bar is open.
+    find: Option<String>,
+    sent: Sent,
     out: Vec<Value>,
-}
-
-fn ipc_attr(msg: Value) -> String {
-    html_escape(&msg.to_string())
-}
-
-fn item(label: &str, msg: Value) -> String {
-    format!(
-        "<div class=\"item\" data-ipc=\"{}\" data-close=\"1\"><span class=\"ti\">{}</span></div>",
-        ipc_attr(msg),
-        html_escape(label)
-    )
-}
-
-fn link_list<'a>(items: impl Iterator<Item = &'a Entry>) -> String {
-    let mut out: String = items
-        .map(|e| {
-            let title = if e.title.trim().is_empty() { &e.url } else { &e.title };
-            format!(
-                "<div class=\"item\" data-ipc=\"{}\" data-close=\"1\"><span class=\"ti\">{}</span><span class=\"ur\">{}</span></div>",
-                ipc_attr(json!({"type": "open_url", "url": e.url})),
-                html_escape(title),
-                html_escape(&e.url),
-            )
-        })
-        .collect();
-    if out.is_empty() {
-        out.push_str("<div class=\"empty\">Nothing here yet</div>");
-    }
-    out
 }
 
 impl Core {
@@ -131,6 +125,7 @@ impl Core {
         Core {
             bookmarks: load_json(&dir.join("bookmarks.json")),
             history: load_json(&dir.join("history.json")),
+            downloads: load_json(&dir.join("downloads.json")),
             dir,
             cfg,
             settings,
@@ -139,7 +134,11 @@ impl Core {
             active: 0,
             next_id: 1,
             clock: 0,
-            panel: None,
+            sheet: None,
+            query: String::new(),
+            link: String::new(),
+            find: None,
+            sent: Sent::default(),
             out: Vec::new(),
         }
     }
@@ -152,29 +151,40 @@ impl Core {
         self.tabs.iter_mut().find(|t| t.id == id)
     }
 
+    fn active_tab(&self) -> Option<&Tab> {
+        self.tabs.iter().find(|t| t.id == self.active)
+    }
+
+    /// Also runs again when Android recreates the activity in the same process:
+    /// the WebViews are gone then, but the tabs are still here.
     fn start(&mut self, url: Option<&str>) {
-        let html = CHROME_HTML
-            .replace("__KIKYA_NATIVE_DECOR__", "true")
-            .replace("</head>", &format!("{TOUCH_CSS}</head>"));
-        self.cmd(json!({"cmd": "chrome_html", "html": html}));
-        let session: Option<Session> = load_json(&self.dir.join("session.json"));
-        if let Some(s) = session {
-            for e in &s.tabs {
-                self.add_tab(e.url.clone(), e.title.clone());
+        self.sent = Sent::default();
+        self.sheet = None;
+        self.find = None;
+        self.cmd(json!({"cmd": "chrome_html", "html": ui::chrome_html()}));
+        if self.tabs.is_empty() {
+            let session: Option<Session> = load_json(&self.dir.join("session.json"));
+            if let Some(s) = session {
+                for e in &s.tabs {
+                    self.add_tab(e.url.clone(), e.title.clone());
+                }
+                self.active = self.tabs.get(s.active).map(|t| t.id).unwrap_or(0);
             }
-            if let Some(t) = self.tabs.get(s.active) {
-                let id = t.id;
-                self.activate(id);
-            }
+        }
+        for t in &mut self.tabs {
+            t.live = false;
+            t.loading = false;
         }
         match url {
             Some(u) => self.new_tab(Some(u)),
             None if self.tabs.is_empty() => self.new_tab(None),
-            None if self.active == 0 => {
-                let id = self.tabs[0].id;
+            None => {
+                let id = match self.active_tab() {
+                    Some(t) => t.id,
+                    None => self.tabs[0].id,
+                };
                 self.activate(id);
             }
-            None => {}
         }
     }
 
@@ -186,10 +196,13 @@ impl Core {
             url,
             title,
             loading: false,
+            progress: 0,
             can_back: false,
             can_forward: false,
             live: false,
             used: 0,
+            zoom: 100,
+            opener: None,
             threat: None,
         });
         id
@@ -204,6 +217,17 @@ impl Core {
         self.activate(id);
     }
 
+    /// A tab for `window.open`: the engine loads it, so nothing is loaded here.
+    fn popup(&mut self, opener: u64) {
+        let id = self.add_tab(String::new(), "New Tab".into());
+        if let Some(t) = self.tab(id) {
+            t.opener = Some(opener);
+            t.live = true;
+        }
+        self.cmd(json!({"cmd": "create", "id": id}));
+        self.activate(id);
+    }
+
     /// Shows a tab, creating its WebView on demand, and unloads the least
     /// recently used ones beyond `max_live_tabs`.
     fn activate(&mut self, id: u64) {
@@ -211,22 +235,24 @@ impl Core {
         let clock = self.clock;
         let Some(t) = self.tab(id) else { return };
         t.used = clock;
-        let load = (!t.live).then(|| t.url.clone());
+        let (load, opener, zoom) = ((!t.live).then(|| t.url.clone()), t.opener, t.zoom);
         t.live = true;
         self.active = id;
+        self.find = None;
         if load.is_some() {
             self.cmd(json!({"cmd": "create", "id": id}));
         }
         self.cmd(json!({"cmd": "show", "id": id}));
         if let Some(url) = load {
+            self.cmd(json!({"cmd": "zoom", "id": id, "percent": zoom}));
             self.load(id, &url);
         }
-        let max = self.cfg.max_live_tabs.max(1);
+        let max = (self.cfg.max_live_tabs).max(1);
         while self.cfg.memory_saver && self.tabs.iter().filter(|t| t.live).count() > max {
             let Some(old) = self
                 .tabs
                 .iter_mut()
-                .filter(|t| t.live && t.id != id)
+                .filter(|t| t.live && t.id != id && Some(t.id) != opener)
                 .min_by_key(|t| t.used)
             else {
                 break;
@@ -247,7 +273,10 @@ impl Core {
         if self.tabs.is_empty() {
             self.new_tab(None);
         } else if self.active == id {
-            let next = self.tabs[i.min(self.tabs.len() - 1)].id;
+            let next = tab
+                .opener
+                .filter(|o| self.tabs.iter().any(|t| t.id == *o))
+                .unwrap_or(self.tabs[i.min(self.tabs.len() - 1)].id);
             self.activate(next);
         }
     }
@@ -273,7 +302,7 @@ impl Core {
 
     fn load(&mut self, id: u64, url: &str) {
         if is_start_url(url) {
-            let html = ntp_html(&self.bookmarks, &self.history, &self.settings.theme, &self.cfg);
+            let html = ui::start_page(&self.bookmarks, &self.history, &self.settings.theme, &self.cfg);
             if let Some(t) = self.tab(id) {
                 t.url = url.to_string();
                 t.title = "New Tab".into();
@@ -311,6 +340,31 @@ impl Core {
         theme.sanitize_theme();
         self.settings.theme = theme;
         save_json(&self.dir.join("settings.json"), &self.settings);
+        // The start page carries its own colors.
+        let id = self.active;
+        if self.active_tab().is_some_and(|t| is_start_url(&t.url)) {
+            self.load(id, HOME_URL);
+        }
+    }
+
+    fn save_config(&mut self) {
+        let _ = self.cfg.write_default(&self.dir.join("config.txt"));
+    }
+
+    fn toggle_bookmark(&mut self) {
+        let Some((url, title)) = self.active_tab().map(|t| (t.url.clone(), t.title.clone())) else {
+            return;
+        };
+        if !is_http_url(&url) {
+            return;
+        }
+        match self.bookmarks.iter().position(|b| b.url == url) {
+            Some(i) => {
+                self.bookmarks.remove(i);
+            }
+            None => self.bookmarks.insert(0, Entry { url, title, zoom: 0.0 }),
+        }
+        save_json(&self.dir.join("bookmarks.json"), &self.bookmarks);
     }
 
     fn back(&mut self) {
@@ -318,12 +372,31 @@ impl Core {
         self.cmd(json!({"cmd": "back", "id": id}));
     }
 
-    /// Messages from the browser UI (`chrome.html`). Trusted.
+    fn close_find(&mut self) {
+        if self.find.take().is_some() {
+            let id = self.active;
+            self.cmd(json!({"cmd": "find_clear", "id": id}));
+            self.cmd(json!({"cmd": "keyboard_hide"}));
+        }
+    }
+
+    /// Messages from the browser UI (`mobile.html`). Trusted.
     fn ui(&mut self, v: &Value) {
         let id = self.active;
-        let num = v["id"].as_u64();
-        match v["type"].as_str().unwrap_or("") {
-            "navigate" | "open_url" => self.navigate(v["url"].as_str().unwrap_or("")),
+        let num = v["id"].as_u64().unwrap_or(0);
+        let text = |key: &str| v[key].as_str().unwrap_or("").to_string();
+        let kind = v["type"].as_str().unwrap_or("");
+        // Everything except these closes the sheet it was chosen from.
+        if !matches!(
+            kind,
+            "panel" | "edit" | "close_tab" | "theme_patch" | "theme_preset" | "theme_reset"
+                | "zoom" | "set_search" | "toggle_memory_saver" | "clear_history" | "clear_data"
+        ) && self.sheet.take().is_some()
+        {
+            self.cmd(json!({"cmd": "keyboard_hide"}));
+        }
+        match kind {
+            "navigate" | "open_url" => self.navigate(&text("url")),
             "home" => {
                 let home = self.cfg.home_target();
                 self.navigate(&home);
@@ -333,26 +406,61 @@ impl Core {
             "reload" => self.cmd(json!({"cmd": "reload", "id": id})),
             "stop" => self.cmd(json!({"cmd": "stop", "id": id})),
             "new_tab" => self.new_tab(v["url"].as_str()),
-            "close_tab" => self.close(num.unwrap_or(0)),
-            "activate_tab" => self.activate(num.unwrap_or(0)),
+            "close_tab" => self.close(num),
+            "activate_tab" => self.activate(num),
             "panel" => {
-                self.panel = v["open"]
-                    .as_bool()
-                    .unwrap_or(false)
-                    .then(|| v["kind"].as_str().unwrap_or("").to_string());
+                self.close_find();
+                self.sheet = v["open"].as_bool().unwrap_or(false).then(|| text("kind"));
+                self.cmd(json!({"cmd": "keyboard_hide"}));
             }
-            "toggle_bookmark" => {
-                if let Some((url, title)) = self.tab(id).map(|t| (t.url.clone(), t.title.clone()))
-                    && is_http_url(&url)
-                {
-                    match self.bookmarks.iter().position(|b| b.url == url) {
-                        Some(i) => {
-                            self.bookmarks.remove(i);
-                        }
-                        None => self.bookmarks.insert(0, Entry { url, title, zoom: 0.0 }),
-                    }
-                    save_json(&self.dir.join("bookmarks.json"), &self.bookmarks);
+            "edit" => {
+                self.sheet = Some("suggest".into());
+                self.query = text("q");
+            }
+            "toggle_bookmark" => self.toggle_bookmark(),
+            "find_open" => self.find = Some(String::new()),
+            "find" => self.cmd(json!({"cmd": "find", "id": id, "q": text("q")})),
+            "find_next" => self.cmd(json!({"cmd": "find_next", "id": id, "forward": v["forward"]})),
+            "find_close" => self.close_find(),
+            "zoom" => {
+                let step = v["step"].as_i64().unwrap_or(0);
+                if let Some(t) = self.tab(id) {
+                    t.zoom = match step {
+                        0 => 100,
+                        s => (t.zoom as i64 + s * 20).clamp(60, 240) as u64,
+                    };
+                    let percent = t.zoom;
+                    self.cmd(json!({"cmd": "zoom", "id": id, "percent": percent}));
                 }
+            }
+            "share" | "copy" => {
+                let url = match v["url"].as_str() {
+                    Some(u) => u.to_string(),
+                    None => self.active_tab().map(|t| t.url.clone()).unwrap_or_default(),
+                };
+                if is_http_url(&url) {
+                    self.cmd(json!({"cmd": kind, "url": url}));
+                }
+            }
+            "download" => self.cmd(json!({"cmd": "download", "id": id, "url": text("url")})),
+            "open_download" => self.cmd(json!({"cmd": "open_download", "download": v["download"]})),
+            "show_downloads" => self.cmd(json!({"cmd": "show_downloads"})),
+            "set_search" => {
+                self.cfg.search_engine = text("engine");
+                self.save_config();
+            }
+            "toggle_memory_saver" => {
+                self.cfg.memory_saver = !self.cfg.memory_saver;
+                self.save_config();
+            }
+            "clear_history" => {
+                self.history.clear();
+                save_json(&self.dir.join("history.json"), &self.history);
+                self.cmd(json!({"cmd": "toast", "text": "History cleared"}));
+            }
+            "clear_data" => {
+                self.cmd(json!({"cmd": "clear_data"}));
+                self.cmd(json!({"cmd": "toast", "text": "Cookies and cache cleared"}));
             }
             "theme_patch" => {
                 let mut theme = self.settings.theme.clone();
@@ -361,16 +469,12 @@ impl Core {
                 }
             }
             "theme_preset" => {
-                if let Some(theme) = theme::preset_by_id(v["id"].as_str().unwrap_or("")) {
+                if let Some(mut theme) = theme::preset_by_id(&text("id")) {
+                    theme.custom_css = self.settings.theme.custom_css.clone();
                     self.set_theme(theme);
                 }
             }
             "theme_reset" => self.set_theme(Theme::default()),
-            "set_theme" => {
-                if let Ok(theme) = serde_json::from_value::<Theme>(v["theme"].clone()) {
-                    self.set_theme(theme);
-                }
-            }
             _ => {}
         }
     }
@@ -418,9 +522,24 @@ impl Core {
                 }
             }
             "open" => self.new_tab(Some(url)),
+            "popup" => self.popup(id),
+            "close_window" if self.tab(id).is_some_and(|t| t.opener.is_some()) => self.close(id),
+            "renderer_gone" => self.close(id),
             "should_load" => {
-                if !is_http_url(url) || self.block(id, url) {
+                let scheme = url.split(':').next().unwrap_or("").to_ascii_lowercase();
+                if is_http_url(url) {
+                    if self.block(id, url) {
+                        self.cmd(json!({"cmd": "block"}));
+                    }
+                } else if !matches!(scheme.as_str(), "about" | "data" | "blob") {
+                    // tel:, mailto:, intent: and app links leave the browser,
+                    // but only after a tap.
                     self.cmd(json!({"cmd": "block"}));
+                    if v["gesture"].as_bool() == Some(true)
+                        && !matches!(scheme.as_str(), "file" | "content" | "javascript" | "kikya")
+                    {
+                        self.cmd(json!({"cmd": "external", "url": url}));
+                    }
                 }
             }
             // `loadDataWithBaseURL` pages report data:/about: URLs: ignore them.
@@ -430,7 +549,13 @@ impl Core {
                 {
                     t.url = url.to_string();
                     t.loading = true;
+                    t.progress = 0;
                     t.threat = None;
+                }
+            }
+            "progress" => {
+                if let Some(t) = self.tab(id) {
+                    t.progress = v["value"].as_u64().unwrap_or(0);
                 }
             }
             "page_done" => {
@@ -448,6 +573,16 @@ impl Core {
                     self.record_history(&url, &title);
                 }
             }
+            // Single-page sites change the address without loading a page.
+            "history" if is_http_url(url) => {
+                if let Some(t) = self.tab(id)
+                    && t.threat.is_none()
+                {
+                    t.url = url.to_string();
+                    t.can_back = v["back"].as_bool().unwrap_or(false);
+                    t.can_forward = v["forward"].as_bool().unwrap_or(false);
+                }
+            }
             "title" => {
                 let title = v["title"].as_str().unwrap_or("").to_string();
                 if let Some(t) = self.tab(id)
@@ -457,11 +592,37 @@ impl Core {
                     t.title = title;
                 }
             }
-            // System Back: close the panel, then page back, then leave the app.
-            "sys_back" if self.panel.take().is_none() => {
-                let active = self.active;
-                if self.tab(active).is_some_and(|t| t.can_back) {
+            "find_result" if id == self.active && self.find.is_some() => {
+                let total = v["total"].as_u64().unwrap_or(0);
+                let current = v["current"].as_u64().unwrap_or(0) + 1;
+                self.find = Some(if total == 0 { "0/0".into() } else { format!("{current}/{total}") });
+            }
+            "longpress" if is_http_url(url) => {
+                self.link = url.to_string();
+                self.sheet = Some("link".into());
+            }
+            "download" => {
+                let download = Download {
+                    id: v["download"].as_i64().unwrap_or(0),
+                    name: v["name"].as_str().unwrap_or("download").to_string(),
+                    url: url.to_string(),
+                };
+                self.cmd(json!({"cmd": "toast", "text": format!("Downloading {}", download.name)}));
+                self.downloads.insert(0, download);
+                self.downloads.truncate(100);
+                save_json(&self.dir.join("downloads.json"), &self.downloads);
+            }
+            // System Back: close what is open, then page back, then the popup
+            // tab, then leave the app.
+            "sys_back" => {
+                if self.sheet.take().is_some() {
+                    self.cmd(json!({"cmd": "keyboard_hide"}));
+                } else if self.find.is_some() {
+                    self.close_find();
+                } else if self.active_tab().is_some_and(|t| t.can_back) {
                     self.back();
+                } else if self.active_tab().is_some_and(|t| t.opener.is_some()) {
+                    self.close(self.active);
                 } else {
                     self.cmd(json!({"cmd": "exit"}));
                 }
@@ -470,83 +631,62 @@ impl Core {
         }
     }
 
-    fn panel_content(&self) -> (&'static str, String) {
-        match self.panel.as_deref() {
-            Some("menu") => {
-                let mut h = item("New tab", json!({"type": "new_tab"}));
-                h.push_str(&item("Home page", json!({"type": "home"})));
-                h.push_str(&item("Add / remove bookmark", json!({"type": "toggle_bookmark"})));
-                for (label, kind) in [
-                    ("Bookmarks", "bookmarks"),
-                    ("History", "history"),
-                    ("Customize appearance", "customize"),
-                ] {
-                    h.push_str(&format!(
-                        "<div class=\"item\" data-panel=\"{kind}\"><span class=\"ti\">{label}</span></div>"
-                    ));
-                }
-                ("Menu", h)
-            }
-            Some("bookmarks") => ("Bookmarks", link_list(self.bookmarks.iter())),
-            Some("history") => ("History", link_list(self.history.iter().take(80))),
-            Some("customize") => ("Customize", theme::customize_panel_html(&self.settings.theme)),
-            _ => ("", String::new()),
+    /// Commands that bring the UI and the saved session up to date.
+    fn refresh(&mut self) {
+        let full = self.sheet.is_some();
+        if self.sent.full != Some(full) {
+            self.sent.full = Some(full);
+            self.cmd(json!({"cmd": "chrome", "height": BAR_HEIGHT, "full": full}));
         }
+        let mut state = ui::state(self);
+        let (title, html) = ui::sheet(self);
+        let kind = self.sheet.clone().unwrap_or_default();
+        state["title"] = json!(title);
+        // Compared without the theme and sheet content, which are added below.
+        let bars = state.to_string();
+        let theme = &self.settings.theme;
+        let theme_key = serde_json::to_string(theme).unwrap_or_default();
+        let theme_changed = self.sent.theme != theme_key;
+        if theme_changed {
+            state["theme"] = json!(theme);
+            state["css"] = json!(theme::theme_css(theme));
+            let (name, preset) = theme::preset_info(theme);
+            state["themeName"] = json!(name);
+            state["themePresetId"] = json!(preset);
+            let surface = theme.surface.clone();
+            let light = !theme::is_dark_surface(&surface);
+            self.cmd(json!({"cmd": "colors", "surface": surface, "light": light}));
+            self.sent.theme = theme_key;
+        }
+        // The customize sheet is patched in place: replacing it would drop a
+        // slider in the middle of a drag.
+        let same_customize = kind == "customize" && self.sent.sheet.0 == kind;
+        let new_content =
+            !same_customize && (self.sent.sheet.0 != kind || self.sent.sheet.1 != html);
+        if new_content {
+            state["html"] = json!(html);
+        }
+        self.sent.sheet = (kind, html);
+        if theme_changed || new_content || self.sent.state != bars {
+            self.cmd(json!({"cmd": "chrome_js",
+                "js": format!("window.__rustSetState && window.__rustSetState({state});")}));
+            self.sent.state = bars;
+        }
+        self.save_session();
     }
 
-    /// Same state shape as the desktop shell sends to `chrome.html`.
-    fn state_js(&self) -> String {
-        let tabs: Vec<Value> = self
-            .tabs
-            .iter()
-            .map(|t| {
-                let host = web_host(&t.url);
-                let letter = monogram(&t.title, &t.url);
-                let (icon_key, favicon) = if host.is_empty() {
-                    (format!("l:{letter}"), String::new())
-                } else {
-                    (
-                        format!("h:{host}"),
-                        format!("https://www.google.com/s2/favicons?domain={}&sz=32", percent_encode(&host)),
-                    )
-                };
-                json!({
-                    "id": t.id, "title": t.title, "url": t.url, "loading": t.loading,
-                    "frozen": !t.live, "host": host, "letter": letter,
-                    "iconKey": if t.loading { "spin".into() } else { icon_key },
-                    "favicon": favicon,
-                })
-            })
+    fn save_session(&mut self) {
+        let web = || self.tabs.iter().filter(|t| is_http_url(&t.url));
+        let tabs: Vec<Entry> = web()
+            .map(|t| Entry { url: t.url.clone(), title: t.title.clone(), zoom: 0.0 })
             .collect();
-        let active = self.tabs.iter().find(|t| t.id == self.active);
-        let address = active
-            .filter(|t| !is_start_url(&t.url))
-            .map(|t| t.url.clone())
-            .unwrap_or_default();
-        let theme = &self.settings.theme;
-        let (name, preset) = theme::preset_info(theme);
-        let (title, html) = self.panel_content();
-        let state = json!({
-            "tabs": tabs,
-            "activeId": self.active,
-            "nativeDecor": true,
-            "addrDisplay": display_address(&address),
-            "address": address,
-            "loading": active.is_some_and(|t| t.loading),
-            "canBack": active.is_some_and(|t| t.can_back),
-            "canForward": active.is_some_and(|t| t.can_forward),
-            "bookmarked": active.is_some_and(|t| self.bookmarks.iter().any(|b| b.url == t.url)),
-            "theme": theme,
-            "themeKey": serde_json::to_string(theme).unwrap_or_default(),
-            "themeCss": theme::theme_css(theme),
-            "themeName": name,
-            "themePresetId": preset,
-            "panelKind": self.panel,
-            "panelTitle": title,
-            "panelHtml": html,
-            "version": env!("CARGO_PKG_VERSION"),
-        });
-        format!("window.__rustSetState && window.__rustSetState({state});")
+        let active = web().position(|t| t.id == self.active).unwrap_or(0);
+        let session = (!tabs.is_empty()).then_some(Session { tabs, active });
+        let key = serde_json::to_string(&session).unwrap_or_default();
+        if self.sent.session != key {
+            write_session_file(&self.dir, session.as_ref());
+            self.sent.session = key;
+        }
     }
 
     fn handle(&mut self, input: &str) -> String {
@@ -554,27 +694,9 @@ impl Core {
             return "[]".into();
         };
         self.event(&v);
-        // `should_load` with nothing to change needs no UI refresh.
+        // A link that simply loads changes nothing yet.
         if v["ev"] != "should_load" || !self.out.is_empty() {
-            let height = self.settings.theme.chrome_height();
-            let full = self.panel.is_some();
-            self.cmd(json!({"cmd": "chrome", "height": height, "full": full}));
-            let js = self.state_js();
-            self.cmd(json!({"cmd": "chrome_js", "js": js}));
-            let tabs: Vec<Entry> = self
-                .tabs
-                .iter()
-                .filter(|t| is_http_url(&t.url))
-                .map(|t| Entry { url: t.url.clone(), title: t.title.clone(), zoom: 0.0 })
-                .collect();
-            let active = self
-                .tabs
-                .iter()
-                .filter(|t| is_http_url(&t.url))
-                .position(|t| t.id == self.active)
-                .unwrap_or(0);
-            let session = (!tabs.is_empty()).then_some(Session { tabs, active });
-            write_session_file(&self.dir, session.as_ref());
+            self.refresh();
         }
         Value::Array(std::mem::take(&mut self.out)).to_string()
     }
@@ -604,69 +726,4 @@ pub extern "system" fn Java_io_github_kikya_browser_MainActivity_core<'a>(
 }
 
 #[cfg(test)]
-mod core_tests {
-    use super::*;
-
-    fn core(name: &str) -> Core {
-        let dir = std::env::temp_dir().join(format!("kikya-core-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("config.txt"), "phishing_feed = false\nmax_live_tabs = 2\n").unwrap();
-        Core::new(dir)
-    }
-
-    fn send(c: &mut Core, v: Value) -> Vec<Value> {
-        serde_json::from_str(&c.handle(&v.to_string())).unwrap()
-    }
-
-    fn ui(c: &mut Core, msg: Value) -> Vec<Value> {
-        send(c, json!({"ev": "ui", "body": msg.to_string()}))
-    }
-
-    fn has(out: &[Value], cmd: &str) -> bool {
-        out.iter().any(|v| v["cmd"] == cmd)
-    }
-
-    #[test]
-    fn tabs_unload_beyond_the_limit_and_session_restores_lazily() {
-        let mut c = core("tabs");
-        assert!(has(&send(&mut c, json!({"ev": "start"})), "chrome_html"));
-        ui(&mut c, json!({"type": "navigate", "url": "example.com"}));
-        ui(&mut c, json!({"type": "new_tab", "url": "https://example.org/"}));
-        let out = ui(&mut c, json!({"type": "new_tab", "url": "https://example.net/"}));
-        assert!(has(&out, "destroy"));
-        let mut again = Core::new(c.dir.clone());
-        let out = send(&mut again, json!({"ev": "start"}));
-        assert_eq!(again.tabs.len(), 3);
-        assert_eq!(out.iter().filter(|v| v["cmd"] == "create").count(), 1);
-    }
-
-    #[test]
-    fn pages_cannot_drive_the_browser() {
-        let mut c = core("ipc");
-        send(&mut c, json!({"ev": "start"}));
-        ui(&mut c, json!({"type": "navigate", "url": "https://example.com/"}));
-        let id = c.active;
-        for msg in [
-            json!({"type": "ntp_navigate", "url": "https://evil.test/"}),
-            json!({"type": "security_continue", "token": "x"}),
-            json!({"type": "new_tab"}),
-        ] {
-            let out = send(&mut c, json!({"ev": "page", "id": id, "body": msg.to_string()}));
-            assert!(!has(&out, "load") && !has(&out, "create"));
-        }
-    }
-
-    #[test]
-    fn lookalike_domain_is_blocked_until_confirmed_with_the_token() {
-        let mut c = core("block");
-        send(&mut c, json!({"ev": "start"}));
-        let out = ui(&mut c, json!({"type": "navigate", "url": "https://paypal-login.example/"}));
-        assert!(has(&out, "load_html") && !has(&out, "load"));
-        let id = c.active;
-        let token = c.tabs[0].threat.clone().unwrap().0;
-        let msg = json!({"type": "security_continue", "token": token}).to_string();
-        let out = send(&mut c, json!({"ev": "page", "id": id, "body": msg}));
-        assert!(has(&out, "load"));
-    }
-}
+mod core_tests;
