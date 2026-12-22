@@ -366,6 +366,8 @@ pub(crate) struct Tab {
     pub(crate) last_used: Instant,
     pub(crate) suspended: bool,
     pub(crate) memory_low: bool,
+    /// Last moment this tab was seen playing sound.
+    pub(crate) last_audio: Option<Instant>,
     /// Active anti-phishing interstitial for this tab: (blocked URL, token).
     /// `security_continue` is accepted only when both match.
     pub(crate) threat: Option<(String, String)>,

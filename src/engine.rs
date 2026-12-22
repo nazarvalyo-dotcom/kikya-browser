@@ -22,6 +22,8 @@ pub(crate) trait BrowserEngine {
     fn set_zoom(&self, scale: f32);
     /// Lowers WebView2 memory usage while the tab is in the background.
     fn set_memory_low(&self, low: bool);
+    /// Whether the page is producing sound right now (a muted page counts).
+    fn is_playing_audio(&self) -> bool;
     /// Whether this platform backend can actually suspend a hidden view.
     fn can_suspend(&self) -> bool;
     /// Suspends a hidden WebView2 (frees renderer memory; state is kept).
@@ -81,6 +83,20 @@ impl BrowserEngine for WryEngine {
         }
         #[cfg(not(windows))]
         let _ = low;
+    }
+    fn is_playing_audio(&self) -> bool {
+        #[cfg(windows)]
+        {
+            use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_8;
+            if let Ok(wv) = self.0.webview().cast::<ICoreWebView2_8>() {
+                let mut playing = windows::core::BOOL::default();
+                return unsafe { wv.IsDocumentPlayingAudio(&mut playing) }.is_ok()
+                    && playing.as_bool();
+            }
+            false
+        }
+        #[cfg(not(windows))]
+        false
     }
     fn can_suspend(&self) -> bool {
         cfg!(windows)

@@ -161,6 +161,21 @@ pub(crate) const LANGS: &[(&str, &str)] = &[
 const ICON_X: &str = r#"<svg viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>"#;
 const ICON_EXT: &str = r#"<svg viewBox="0 0 24 24"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><path d="M15 3h6v6"/><path d="M10 14 21 3"/></svg>"#;
 
+/// Stamps the tab if its page is producing sound right now.
+fn note_audio(tab: &mut Tab, now: Instant) {
+    if tab.engine.as_ref().is_some_and(|e| e.is_playing_audio()) {
+        tab.last_audio = Some(now);
+    }
+}
+
+/// A playing tab, or one that was playing moments ago (track change, buffering,
+/// short pause), is never put into low memory, suspended or discarded.
+fn audio_protected(last_audio: Option<Instant>, now: Instant) -> bool {
+    last_audio.is_some_and(|t| now.saturating_duration_since(t) < AUDIO_GRACE)
+}
+
+const AUDIO_GRACE: Duration = Duration::from_secs(10 * 60);
+
 #[inline]
 pub(crate) fn esc(s: &str) -> String {
     html_escape(s)
@@ -1545,6 +1560,10 @@ impl App {
     }
 
     fn enforce_live_limit(&self, w: &mut WinCtx) {
+        let now = Instant::now();
+        for t in &mut w.tabs {
+            note_audio(t, now);
+        }
         let limit = self.config.max_live_tabs.max(1);
         loop {
             let live = w.tabs.iter().filter(|t| t.engine.is_some()).count();
@@ -1554,7 +1573,12 @@ impl App {
             let victim = w
                 .tabs
                 .iter()
-                .filter(|t| t.engine.is_some() && Some(t.id) != w.active_id && !t.loading)
+                .filter(|t| {
+                    t.engine.is_some()
+                        && Some(t.id) != w.active_id
+                        && !t.loading
+                        && !audio_protected(t.last_audio, now)
+                })
                 .min_by_key(|t| t.last_used)
                 .map(|t| t.id);
             let Some(victim) = victim else { return };
@@ -1603,8 +1627,14 @@ impl App {
             }
             if mem {
                 let active = w.active_id;
+                let now = Instant::now();
                 for t in &mut w.tabs {
-                    if Some(t.id) != active && t.engine.is_some() && !t.memory_low {
+                    note_audio(t, now);
+                    if Some(t.id) != active
+                        && t.engine.is_some()
+                        && !t.memory_low
+                        && !audio_protected(t.last_audio, now)
+                    {
                         if let Some(e) = &t.engine {
                             e.set_memory_low(true);
                         }
@@ -1650,6 +1680,7 @@ impl App {
             last_bounds: None,
             last_used: Instant::now(),
             suspended: false,
+            last_audio: None,
             memory_low: false,
             threat: None,
         });
@@ -3102,10 +3133,20 @@ impl App {
         for w in &mut self.windows {
             let active = w.active_id;
             for t in &mut w.tabs {
+                note_audio(t, now);
                 if Some(t.id) == active || t.loading {
                     continue;
                 }
                 let Some(e) = &t.engine else { continue };
+                if audio_protected(t.last_audio, now) {
+                    if t.memory_low {
+                        e.set_memory_low(false);
+                        t.memory_low = false;
+                    }
+                    // The idle countdown starts once the protection ends.
+                    t.last_used = now;
+                    continue;
+                }
                 if mem && !t.memory_low {
                     e.set_memory_low(true);
                     t.memory_low = true;
@@ -3321,6 +3362,7 @@ impl ApplicationHandler<AppEvent> for App {
                         last_bounds: None,
                         last_used: Instant::now(),
                         suspended: false,
+                        last_audio: None,
                         memory_low: false,
                         threat: None,
                     });
@@ -3467,6 +3509,7 @@ impl ApplicationHandler<AppEvent> for App {
                             last_bounds: None,
                             last_used: Instant::now(),
                             suspended: false,
+                            last_audio: None,
                             memory_low: false,
                             threat: None,
                         });
@@ -3646,5 +3689,19 @@ impl ApplicationHandler<AppEvent> for App {
         } else {
             event_loop.set_control_flow(ControlFlow::Wait);
         }
+    }
+}
+
+#[cfg(test)]
+mod audio_tests {
+    use super::*;
+
+    #[test]
+    fn audio_protection_lasts_for_the_grace_period_only() {
+        let start = Instant::now();
+        assert!(!audio_protected(None, start));
+        assert!(audio_protected(Some(start), start));
+        assert!(audio_protected(Some(start), start + AUDIO_GRACE - Duration::from_secs(1)));
+        assert!(!audio_protected(Some(start), start + AUDIO_GRACE));
     }
 }
