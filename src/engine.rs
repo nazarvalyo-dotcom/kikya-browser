@@ -22,6 +22,10 @@ pub(crate) trait BrowserEngine {
     fn set_zoom(&self, scale: f32);
     /// Lowers WebView2 memory usage while the tab is in the background.
     fn set_memory_low(&self, low: bool);
+    /// Runs a script and passes its JSON result to `done`.
+    fn eval_with(&self, script: &str, done: impl Fn(String) + Send + 'static) -> bool
+    where
+        Self: Sized;
     /// Whether the page is producing sound right now (a muted page counts).
     fn is_playing_audio(&self) -> bool;
     /// Whether this platform backend can actually suspend a hidden view.
@@ -83,6 +87,9 @@ impl BrowserEngine for WryEngine {
         }
         #[cfg(not(windows))]
         let _ = low;
+    }
+    fn eval_with(&self, script: &str, done: impl Fn(String) + Send + 'static) -> bool {
+        self.0.evaluate_script_with_callback(script, done).is_ok()
     }
     fn is_playing_audio(&self) -> bool {
         #[cfg(windows)]

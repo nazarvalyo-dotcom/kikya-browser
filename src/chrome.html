@@ -472,6 +472,7 @@
     <button class="btn" id="bm" title="Bookmarks"><svg class="s" viewBox="0 0 24 24"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg></button>
     <button class="btn" id="hist" title="History"><svg class="s" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg></button>
     <button class="btn" id="dl" title="Downloads"><svg class="s" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg><span class="badge" id="dlBadge"></span></button>
+    <button class="btn" id="aiBtn" title="KanatAI"><svg class="f" viewBox="0 0 24 24"><path d="M12 2l2.2 6.3L20.5 10.5 14.2 12.7 12 19l-2.2-6.3L3.5 10.5l6.3-2.2zM19 15l1 2.8 2.8 1-2.8 1-1 2.8-1-2.8-2.8-1 2.8-1z"/></svg></button>
     <button class="btn" id="menuBtn" title="Menu ⋮"><svg class="f" viewBox="0 0 24 24"><path d="M12 8a2 2 0 1 0 0-4 2 2 0 0 0 0 4zm0 2a2 2 0 1 0 0 4 2 2 0 0 0 0-4zm0 6a2 2 0 1 0 0 4 2 2 0 0 0 0-4z"/></svg></button>
   </div>
   <div id="toast" class="hidden"></div>
@@ -493,6 +494,8 @@
                bookmarked:false, maximized:false, panelKind:null, panelTitle:"", panelHtml:"", dlActive:0,
                notice:"", findOpen:false, theme:null, themeCss:"", themeKey:"", themeName:"", themePresetId:null};
   var panelKind = null, panelClosing = null, panelExitMs = 200, panelCloseTimer = null, lastPanelHtml = '';
+  /*__KIKO__*/
+  var kiko=null;
   var knownTabs = {}, closingTabs = {}, tabEls = {};
   var reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   var suppressTabClickUntil = 0, newTabBtn = null;
@@ -941,7 +944,14 @@
       return;
     }
     title.textContent=state.panelTitle||'';
-    if(kind==='customize'){ syncCustomize(); return; }
+    if(kind==='customize'){
+      syncCustomize();
+      var box=document.getElementById('snowBox'), fresh=document.createElement('div');
+      fresh.innerHTML=state.panelHtml||'';
+      var next=fresh.querySelector('#snowBox');
+      if(box && next && box.innerHTML!==next.innerHTML) box.innerHTML=next.innerHTML;
+      return;
+    }
     var html=state.panelHtml||'';
     if(html!==lastPanelHtml){
       lastPanelHtml=html;
@@ -1036,6 +1046,15 @@
     rb.title=s.loading?'Stop loading':'Reload (Ctrl+R)';
     var star=document.getElementById('star');
     star.classList.toggle('on', !!s.bookmarked);
+    // Kiko walks in the free part of the tab strip, so he never covers a button.
+    if(s.kiko && window.Kiko){
+      if(!kiko){
+        var home=document.getElementById('dragspace');
+        home.style.position='relative';
+        kiko=Kiko.live(home, function(){ send({type:'ai_toggle', tab:'others'}); });
+      }
+      kiko.update(s.kiko);
+    }
     if(s.bookmarked && !starWasOn){ star.classList.remove('pop'); void star.offsetWidth; star.classList.add('pop'); }
     starWasOn=!!s.bookmarked;
     document.body.classList.toggle('maximized', !!s.maximized);
@@ -1142,6 +1161,7 @@
     else if(e.altKey && e.key==='ArrowLeft'){ send({type:'back'}); }
     else if(e.altKey && e.key==='ArrowRight'){ send({type:'forward'}); }
   });
+  document.getElementById('aiBtn').addEventListener('click', function(){ send({type:'ai_toggle'}); });
   window.addEventListener('load', function(){ send({type:'ready'}); });
 </script>
 </body></html>

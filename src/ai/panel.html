@@ -1,0 +1,313 @@
+<!doctype html><html><head><meta charset="utf-8"><style>
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;overflow:hidden}
+body{font:13.5px/1.55 "Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;color:#efe8ff;display:flex;flex-direction:column;
+  background:radial-gradient(120% 60% at 100% 0,#7c3aed66,transparent 60%),radial-gradient(90% 50% at 0 100%,#b794f455,transparent 60%),#181026;
+  border-left:1px solid #b794f433}
+.glass{background:linear-gradient(160deg,#ffffff14,#ffffff05);border:1px solid #cdb4ff2b;border-radius:16px;backdrop-filter:blur(24px) saturate(1.4);box-shadow:inset 0 1px 0 #ffffff1c,0 8px 24px #0005}
+header{display:flex;align-items:center;gap:6px;padding:10px 10px 6px}
+header b{font-size:15px;flex:1;background:linear-gradient(90deg,#d8c2ff,#a06bff);-webkit-background-clip:text;color:transparent}
+button{font:inherit;color:inherit;border:1px solid #cdb4ff30;background:#ffffff0d;border-radius:10px;padding:5px 11px;cursor:pointer;transition:background .15s,transform .1s}
+button:hover{background:#a06bff38}button:active{transform:scale(.96)}
+button.primary{background:linear-gradient(135deg,#8b5cf6,#6d28d9);border-color:transparent;color:#fff}
+button.mini{padding:1px 7px;font-size:12px}
+input,select,textarea{font:inherit;color:inherit;background:#0006;border:1px solid #cdb4ff30;border-radius:10px;padding:6px 9px;width:100%;outline:0}
+input:focus,textarea:focus,select:focus{border-color:#a06bff}
+option{background:#1d1430}
+input[type=range]{padding:0;accent-color:#a06bff}input[type=checkbox]{width:auto;accent-color:#8b5cf6}
+nav{display:flex;gap:4px;padding:0 10px 8px}
+nav button{flex:1;padding:5px 0}nav button.on{background:linear-gradient(135deg,#8b5cf6,#6d28d9);color:#fff}
+section{display:none;flex:1;min-height:0;flex-direction:column;padding:0 10px 10px;gap:8px}
+section.on{display:flex;animation:in .25s ease-out}
+@keyframes in{from{opacity:0;transform:translateY(8px)}}
+.scroll{flex:1;min-height:0;overflow-y:auto;display:flex;flex-direction:column;gap:8px;scrollbar-width:thin;scrollbar-color:#a06bff55 transparent}
+.scroll>*{flex:0 0 auto}
+.card{padding:10px 12px}
+.row{display:flex;gap:6px;align-items:center}.row>.grow{flex:1;min-width:0}
+.muted{color:#b9a9d9;font-size:12px}
+.msg{padding:9px 12px;border-radius:14px;overflow-wrap:anywhere}
+.msg.user{align-self:flex-end;max-width:88%;background:linear-gradient(135deg,#7c3aed,#5b21b6);white-space:pre-wrap}
+.msg p{margin:.35em 0}.msg h1,.msg h2,.msg h3{font-size:1.05em;margin:.6em 0 .3em}.msg ul,.msg ol{margin:.3em 0;padding-left:20px}
+.msg code{font:12.5px/1.5 "Cascadia Code",Consolas,monospace;background:#0006;border-radius:5px;padding:1px 4px}
+.msg pre{background:#0b0713;border:1px solid #cdb4ff22;border-radius:12px;padding:10px;overflow-x:auto;margin:.4em 0;position:relative}
+.msg pre code{background:none;padding:0;white-space:pre}
+.msg pre button{position:absolute;top:5px;right:5px}
+.msg a{color:#c9a6ff;cursor:pointer;text-decoration:underline}
+.tk-s{color:#8ee6a0}.tk-c{color:#8b7aa8;font-style:italic}.tk-k{color:#d49bff}.tk-n{color:#ffbf7a}
+.foot{display:flex;gap:8px;margin-top:4px}
+textarea{resize:none}
+.pill{font-size:11px;border-radius:99px;padding:1px 8px;border:1px solid currentColor;white-space:nowrap}
+.s-Available{color:#8ee6a0}.s-Low{color:#ffd66b}.s-Rate,.s-Quota{color:#ffab6b}.s-Unavailable{color:#ff8a9a}.s-Unknown{color:#b9a9d9}
+#limit{text-align:center;padding:18px;border-color:#a06bff88;animation:glow 2.4s ease-in-out infinite alternate,in .3s}
+#limit b{font-size:18px;letter-spacing:.14em;background:linear-gradient(90deg,#e7d8ff,#a06bff);-webkit-background-clip:text;color:transparent}
+@keyframes glow{from{box-shadow:0 0 12px #8b5cf655}to{box-shadow:0 0 34px #a06bffaa}}
+#stage{height:92px;position:relative;overflow:hidden}
+#poses{display:flex;flex-wrap:wrap;gap:4px}
+label{display:block;font-size:12px;color:#b9a9d9;margin-top:6px}
+summary{cursor:pointer;font-weight:600}
+</style></head><body>
+<header><b>KanatAI</b><button class="mini" data-do="close" title="Close">✕</button></header>
+<nav><button data-tab="chat">Chat</button><button data-tab="models">Models</button><button data-tab="api">API</button><button data-tab="others">Others</button></nav>
+
+<section id="chat">
+  <div class="row"><select id="chats" class="grow"></select><button data-do="chat_new" title="New chat">＋</button><button data-do="rename" title="Rename">✎</button><button data-do="delete" title="Delete">🗑</button></div>
+  <div class="scroll" id="log"></div>
+  <div id="context" class="row muted"></div>
+  <div class="row"><button class="mini" data-do="attach">Attach page</button><button class="mini" data-do="attach_sel">Attach selection</button></div>
+  <div class="row"><textarea id="ask" rows="2" placeholder="Ask KanatAI…" class="grow"></textarea><button class="primary" id="go">Send</button></div>
+</section>
+
+<section id="models">
+  <div class="muted">The first model answers; the others take over when it is out of quota or down.</div>
+  <div class="scroll" id="modelList"></div>
+  <div class="glass card">
+    <div class="row"><select id="mProvider" class="grow"></select><button data-do="fetch">Get list</button></div>
+    <div class="row" style="margin-top:6px"><input id="mName" class="grow" list="mAvail" placeholder="Model id"><datalist id="mAvail"></datalist><button class="primary" data-do="model_add">Add</button></div>
+  </div>
+  <details class="glass card"><summary>Error history</summary><div id="errors" class="muted"></div></details>
+</section>
+
+<section id="api">
+  <div class="scroll">
+    <div id="providers" style="display:flex;flex-direction:column;gap:8px"></div>
+    <div class="glass card" id="pForm">
+      <b id="pTitle">Add a provider</b>
+      <label>Service</label><select id="pPreset"></select>
+      <label>Name</label><input id="pName">
+      <label>API address</label><input id="pBase" placeholder="https://…/v1" spellcheck="false">
+      <label>API key</label><input id="pKey" type="password" autocomplete="off">
+      <div class="row" style="margin-top:8px"><button class="primary" data-do="provider_save">Save</button><button data-do="provider_reset">Clear</button></div>
+      <div class="muted">Keys are encrypted by Windows for your account and are not shown again.</div>
+    </div>
+  </div>
+</section>
+
+<section id="others">
+  <div class="scroll">
+    <div class="glass card"><div id="stage"></div><div id="poses"></div></div>
+    <div class="glass card">
+      <b id="kikoName">Kiko</b>
+      <div id="kikoLog" style="display:flex;flex-direction:column;gap:6px;max-height:220px;overflow-y:auto;margin:6px 0"></div>
+      <div class="row"><input id="kikoAsk" class="grow" placeholder="Say something…"><button class="primary" data-do="kiko_send">Send</button></div>
+    </div>
+    <details class="glass card"><summary>Personality Studio</summary>
+      <label>Name</label><input id="s_name">
+      <label>Character</label><select id="s_preset"><option>Friendly</option><option>Calm</option><option>Funny</option><option>Professional</option><option>Sarcastic</option><option>Minimalist</option><option>Custom</option></select>
+      <label>Description</label><textarea id="s_description" rows="2"></textarea>
+      <label>Way of speaking</label><input id="s_style">
+      <label>Behaviour rules</label><textarea id="s_rules" rows="2"></textarea>
+      <label>Favourite phrases</label><input id="s_phrases">
+      <label>Humour</label><input id="s_humor" type="range" min="0" max="10">
+      <label>Answer length</label><select id="s_length"><option value="short">Short</option><option value="medium">Medium</option><option value="long">Detailed</option></select>
+      <label>Your own system prompt</label><textarea id="s_prompt" rows="4"></textarea>
+      <div class="row" style="margin-top:8px"><button class="primary" data-do="persona_save">Save</button><button data-do="persona_preview">Preview</button><button data-do="persona_reset">Reset</button></div>
+      <div id="preview" class="muted" style="white-space:pre-wrap;margin-top:6px"></div>
+    </details>
+    <details class="glass card"><summary>Kiko settings</summary>
+      <label><input type="checkbox" id="k_enabled"> Show Kiko</label>
+      <label><input type="checkbox" id="k_walk"> Walk on his own</label>
+      <label><input type="checkbox" id="k_still"> Turn animations off</label>
+      <label>Size</label><input type="range" id="k_size" min="24" max="40">
+      <label>Speed</label><input type="range" id="k_speed" min="10" max="90">
+      <label>Opacity</label><input type="range" id="k_opacity" min="30" max="100">
+      <label>Random animations</label><select id="k_frequency"><option value="rare">Rarely</option><option value="normal">Sometimes</option><option value="often">Often</option></select>
+      <label>Behaviour</label><select id="k_mode"><option value="calm">Calm</option><option value="active">Active</option><option value="random">Random</option></select>
+      <label>Starts at</label><select id="k_side"><option value="anywhere">Anywhere</option><option value="left">Left</option><option value="right">Right</option></select>
+    </details>
+  </div>
+</section>
+<script>
+/*__KIKO__*/
+(function(){
+function $(id){ return document.getElementById(id); }
+function send(o){ window.ipc.postMessage(JSON.stringify(o)); }
+function esc(s){ return String(s).replace(/[&<>"']/g, function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]; }); }
+function highlight(code){
+  var re=/(\/\/[^\n]*|#[^\n]*|\/\*[\s\S]*?\*\/)|("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`)|\b(fn|let|mut|const|var|function|return|if|else|for|while|class|struct|enum|impl|pub|use|import|from|def|async|await|match|new|try|catch|true|false|null|None|self|this)\b|\b(\d+(?:\.\d+)?)\b/g;
+  var out='', last=0, m;
+  while((m=re.exec(code))){
+    out+=esc(code.slice(last,m.index));
+    out+='<span class="'+(m[1]?'tk-c':m[2]?'tk-s':m[3]?'tk-k':'tk-n')+'">'+esc(m[0])+'</span>';
+    last=re.lastIndex;
+  }
+  return out+esc(code.slice(last));
+}
+// Everything is escaped before any tag is added.
+function inline(s){
+  var codes=[];
+  s=s.replace(/`([^`\n]+)`/g,function(_,c){ codes.push(c); return '\u0001'+(codes.length-1)+'\u0001'; });
+  s=esc(s).replace(/\*\*([^*]+)\*\*/g,'<strong>$1</strong>').replace(/(^|[^*])\*([^*\n]+)\*/g,'$1<em>$2</em>')
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g,'<a data-url="$2" title="$2">$1</a>');
+  return s.replace(/\u0001(\d+)\u0001/g,function(_,i){ return '<code>'+esc(codes[i])+'</code>'; });
+}
+function markdown(text){
+  return text.split(/^```/m).map(function(part,i){
+    if(i%2){ var code=part.replace(/^[^\n]*\n?/,''); return '<pre><button class="mini" data-copy>Copy</button><code>'+highlight(code.replace(/\n$/,''))+'</code></pre>'; }
+    var html='', list='';
+    part.split('\n').forEach(function(line){
+      var li=/^\s*([-*]|\d+\.)\s+(.*)/.exec(line), h=/^(#{1,3})\s+(.*)/.exec(line);
+      var want=li?(/\d/.test(li[1])?'ol':'ul'):'';
+      if(want!==list){ if(list) html+='</'+list+'>'; if(want) html+='<'+want+'>'; list=want; }
+      if(li) html+='<li>'+inline(li[2])+'</li>';
+      else if(h) html+='<h'+h[1].length+'>'+inline(h[2])+'</h'+h[1].length+'>';
+      else if(line.trim()) html+='<p>'+inline(line)+'</p>';
+    });
+    return html+(list?'</'+list+'>':'');
+  }).join('');
+}
+var S={}, seen={}, live='', liveEl=null, pending=0, editing='';
+function changed(name, value){ var j=JSON.stringify(value); if(seen[name]===j) return false; seen[name]=j; return true; }
+function bubble(m){
+  var d=document.createElement('div'); d.className='msg '+(m.role==='user'?'user':'glass'); d.raw=m.text;
+  if(m.role==='user') d.textContent=m.text;
+  else d.innerHTML=markdown(m.text)+'<div class="foot muted"><span>'+esc(m.model||'')+'</span><button class="mini" data-copymsg>Copy</button></div>';
+  return d;
+}
+function renderChat(){
+  if(changed('chats',[S.chats,S.current])){
+    $('chats').innerHTML=S.chats.map(function(c){ return '<option value="'+esc(c.id)+'"'+(c.id===S.current?' selected':'')+'>'+esc(c.title)+'</option>'; }).join('');
+  }
+  [['log',S.messages,S.busy==='chat'],['kikoLog',S.kikoMessages,S.busy==='kiko']].forEach(function(x){
+    var box=$(x[0]);
+    if(!changed(x[0],[x[1],x[2],S.limit,S.note])) return;
+    box.innerHTML='';
+    x[1].forEach(function(m){ box.appendChild(bubble(m)); });
+    if(x[2]){ liveEl=document.createElement('div'); liveEl.className='msg glass'; liveEl.innerHTML=live?markdown(live):'<span class="muted">Thinking…</span>'; box.appendChild(liveEl); }
+    if(x[0]==='log'){
+      if(S.note){ var n=document.createElement('div'); n.className='muted'; n.textContent=S.note; box.appendChild(n); }
+      if(S.limit){ var l=document.createElement('div'); l.id='limit'; l.className='glass';
+        l.innerHTML='<b>AI LIMIT REACHED</b><p>None of your models can answer right now.</p><p class="muted">'+esc(S.limit.reason)+'<br>Checked '+new Date(S.limit.at*1000).toLocaleTimeString()+'</p><button class="primary" data-do="retry">Retry</button> <button data-tab="models">Model Manager</button>';
+        box.appendChild(l); }
+    }
+    box.scrollTop=box.scrollHeight;
+  });
+  $('go').textContent=S.busy?'Stop':'Send';
+  $('context').innerHTML=S.context?'<span class="grow">📎 '+esc(S.context)+'</span><button class="mini" data-do="page_clear">Clear</button>':'';
+}
+function renderModels(){
+  if(changed('models',[S.models,S.providers])){
+    $('modelList').innerHTML=S.models.length?S.models.map(function(m,i){
+      return '<div class="glass card"><div class="row"><b class="grow">'+esc(m.model)+'</b><span class="pill s-'+m.status.split(' ')[0]+'">'+m.status+'</span></div>'
+        +'<div class="muted">'+esc(m.provider)+' · '+(i?'backup '+i:'primary')+(m.quota?' · '+esc(m.quota):'')+(m.checked?' · '+new Date(m.checked*1000).toLocaleTimeString():'')+'</div>'
+        +(m.reason?'<div class="muted">'+esc(m.reason)+'</div>':'')
+        +'<div class="row" style="margin-top:6px"><button class="mini" data-model="up" data-i="'+i+'">↑</button><button class="mini" data-model="down" data-i="'+i+'">↓</button><button class="mini" data-model="primary" data-i="'+i+'">Make primary</button><button class="mini" data-model="check" data-i="'+i+'">Check</button><button class="mini" data-model="remove" data-i="'+i+'">Remove</button></div></div>';
+    }).join(''):'<div class="muted">No models yet. Add a provider on the API tab, then a model here.</div>';
+  }
+  if(changed('mprov',S.providers)){
+    var keep=$('mProvider').value;
+    $('mProvider').innerHTML=S.providers.map(function(p){ return '<option value="'+esc(p.id)+'">'+esc(p.name)+'</option>'; }).join('');
+    if(keep) $('mProvider').value=keep;
+  }
+  var avail=S.available[$('mProvider').value]||[];
+  if(changed('avail',avail)) $('mAvail').innerHTML=avail.map(function(a){ return '<option value="'+esc(a)+'">'; }).join('');
+  if(changed('errors',S.errors)) $('errors').innerHTML=S.errors.map(function(e){ return '<div>'+new Date(e[0]*1000).toLocaleString()+' — '+esc(e[1])+'</div>'; }).join('')||'None';
+}
+function renderApi(){
+  if(changed('presets',S.presets)) $('pPreset').innerHTML=S.presets.map(function(p,i){ return '<option value="'+i+'">'+esc(p[0])+'</option>'; }).join('');
+  if(changed('providers',[S.providers,S.providerNotes])){
+    $('providers').innerHTML=S.providers.map(function(p){
+      return '<div class="glass card"><div class="row"><b class="grow">'+esc(p.name)+'</b><span class="pill">'+(p.hasKey?'key saved':'no key')+'</span></div><div class="muted">'+esc(p.base)+'</div>'
+        +(S.providerNotes[p.id]?'<div class="muted">'+esc(S.providerNotes[p.id])+'</div>':'')
+        +'<div class="row" style="margin-top:6px"><button class="mini" data-prov="check" data-id="'+esc(p.id)+'">Test connection</button><button class="mini" data-prov="edit" data-id="'+esc(p.id)+'">Edit</button><button class="mini" data-prov="delete" data-id="'+esc(p.id)+'">Delete</button></div></div>';
+    }).join('');
+  }
+}
+var stagePet, chosenPose='';
+function renderKiko(){
+  if(!stagePet){
+    stagePet=Kiko.live($('stage'));
+    Kiko.states.forEach(function(n){ var b=document.createElement('button'); b.className='mini'; b.textContent=n; b.onclick=function(){ stagePet.react(n,4000); }; $('poses').appendChild(b); });
+  }
+  var k=Object.assign({}, S.kiko, {size:72, enabled:true, mood:S.mood, seq:S.seq, side:'anywhere'});
+  stagePet.update(k);
+  $('kikoName').textContent=S.persona.name;
+  if(changed('persona',S.persona)) Object.keys(S.persona).forEach(function(key){ var e=$('s_'+key); if(e) e.value=S.persona[key]; });
+  if(changed('kikocfg',S.kiko)) Object.keys(S.kiko).forEach(function(key){ var e=$('k_'+key); if(e){ if(e.type==='checkbox') e.checked=S.kiko[key]; else e.value=S.kiko[key]; } });
+  $('preview').textContent=S.preview||'';
+}
+window.__k={
+  set:function(s){
+    if(!s.busy) live='';
+    S=s;
+    if(changed('tab',s.tab)){
+      document.querySelectorAll('section').forEach(function(n){ n.classList.toggle('on', n.id===s.tab); });
+      document.querySelectorAll('nav button').forEach(function(n){ n.classList.toggle('on', n.dataset.tab===s.tab); });
+    }
+    renderChat(); renderModels(); renderApi(); renderKiko();
+  },
+  delta:function(t){
+    live+=t;
+    if(pending) return;
+    pending=requestAnimationFrame(function(){
+      pending=0;
+      if(liveEl&&liveEl.isConnected){ var box=liveEl.parentNode, end=box.scrollHeight-box.scrollTop-box.clientHeight<60; liveEl.innerHTML=markdown(live); if(end) box.scrollTop=box.scrollHeight; }
+    });
+  }
+};
+function ask(id, kiko){
+  var box=$(id), text=box.value.trim();
+  if(!text||S.busy) return;
+  box.value=''; send({type:'send', text:text, kiko:kiko});
+}
+function persona(type){
+  var p={}; ['name','preset','description','style','rules','phrases','length','prompt'].forEach(function(k){ p[k]=$('s_'+k).value; });
+  p.humor=Number($('s_humor').value);
+  send({type:type, persona:p});
+}
+function resetForm(){ editing=''; $('pTitle').textContent='Add a provider'; $('pKey').value=''; $('pKey').placeholder=''; preset(); }
+function preset(){ var p=S.presets[$('pPreset').value||0]; $('pName').value=p[0]; $('pBase').value=p[2]; }
+$('pPreset').onchange=preset;
+$('mProvider').onchange=renderModels;
+$('chats').onchange=function(){ send({type:'chat_select', id:this.value}); };
+$('go').onclick=function(){ if(S.busy) send({type:'stop'}); else ask('ask',false); };
+$('ask').onkeydown=function(e){ if(e.key==='Enter'&&!e.shiftKey){ e.preventDefault(); ask('ask',false); } };
+$('kikoAsk').onkeydown=function(e){ if(e.key==='Enter'){ e.preventDefault(); ask('kikoAsk',true); } };
+['enabled','walk','still','size','speed','opacity','frequency','mode','side'].forEach(function(k){
+  $('k_'+k).onchange=function(){
+    var v=this.type==='checkbox'?this.checked:(this.type==='range'?Number(this.value):this.value);
+    var c=Object.assign({},S.kiko); c[k]=v; send({type:'kiko_save', kiko:c});
+  };
+});
+function copy(text, b){ navigator.clipboard.writeText(text).then(function(){ b.textContent='Copied'; setTimeout(function(){ b.textContent='Copy'; },1200); }); }
+var confirmDelete='';
+document.addEventListener('click',function(e){
+  var t=e.target.closest('button,a'); if(!t) return;
+  var d=t.dataset;
+  if(d.url) return send({type:'open_url', url:d.url});
+  if('copy' in d) return copy(t.nextElementSibling.textContent, t);
+  if('copymsg' in d) return copy(t.closest('.msg').raw, t);
+  if(d.tab) return send({type:'tab', name:d.tab});
+  if(d.model) return send({type:'model_'+d.model, i:Number(d.i)});
+  if(d.prov==='edit'){
+    var p=S.providers.filter(function(x){ return x.id===d.id; })[0];
+    editing=p.id; $('pTitle').textContent='Edit '+p.name; $('pName').value=p.name; $('pBase').value=p.base;
+    $('pPreset').value=String(Math.max(0,S.presets.findIndex(function(x){ return x[2]===p.base; })));
+    $('pKey').value=''; $('pKey').placeholder=p.hasKey?'leave empty to keep the saved key':''; return $('pForm').scrollIntoView();
+  }
+  if(d.prov) return send({type:'provider_'+d.prov, id:d.id});
+  switch(d.do){
+    case 'attach': return send({type:'page_attach', selection:false});
+    case 'attach_sel': return send({type:'page_attach', selection:true});
+    case 'rename': { var s=$('chats'); var i=document.createElement('input'); i.value=s.options[s.selectedIndex].text; i.className='grow'; s.replaceWith(i); i.focus(); i.select();
+      var done=function(){ if(!i.isConnected) return; var v=i.value.trim(); i.replaceWith(s); if(v) send({type:'chat_rename', id:S.current, title:v}); };
+      i.onkeydown=function(ev){ if(ev.key==='Enter') done(); }; i.onblur=done; return; }
+    case 'delete': if(confirmDelete!==S.current){ confirmDelete=S.current; t.textContent='Sure?'; setTimeout(function(){ confirmDelete=''; t.textContent='🗑'; },2500); return; }
+      t.textContent='🗑'; return send({type:'chat_delete', id:S.current});
+    case 'fetch': return send({type:'provider_check', id:$('mProvider').value});
+    case 'model_add': { var name=$('mName').value.trim(); if(name){ send({type:'model_add', provider:$('mProvider').value, model:name}); $('mName').value=''; } return; }
+    case 'provider_save': { var pr=S.presets[$('pPreset').value||0];
+      send({type:'provider_save', id:editing, name:$('pName').value, kind:pr[1], base:$('pBase').value, key:$('pKey').value}); return resetForm(); }
+    case 'provider_reset': return resetForm();
+    case 'kiko_send': return ask('kikoAsk',true);
+    case 'persona_save': return persona('persona_save');
+    case 'persona_preview': return persona('persona_preview');
+    case 'persona_reset': return send({type:'persona_reset'});
+    case undefined: return;
+    default: return send({type:d.do});
+  }
+});
+var booted=false, set=window.__k.set;
+window.__k.set=function(s){ set(s); if(!booted){ booted=true; preset(); } };
+send({type:'ready'});
+})();
+</script></body></html>

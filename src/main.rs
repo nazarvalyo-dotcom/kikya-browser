@@ -44,6 +44,9 @@ mod engine;
 mod extensions;
 mod platform;
 mod account;
+mod ai;
+mod secrets;
+mod snow;
 mod store;
 mod instance;
 mod popup;
@@ -331,6 +334,8 @@ enum AppEvent {
     Cloud(Box<account::Reply>),
     /// A Chrome Web Store download or update check finished.
     Store(Box<store::Reply>),
+    /// KanatAI panel messages and model replies.
+    Ai(Box<ai::Event>),
     Navigated(u64, String),
     TitleChanged(u64, String),
     PageLoad(u64, bool),
@@ -435,6 +440,8 @@ struct App {
     confirm_delete: String,
     account: account::Account,
     store: store::Store,
+    ai: ai::Ai,
+    snow: snow::Snow,
     /// Local data changed and has not reached the sync folder yet.
     sync_due: Option<Instant>,
     down_dir: PathBuf,
@@ -619,6 +626,8 @@ fn main() {
     let event_loop = event_loop_builder.build().expect("create event loop");
     let proxy = event_loop.create_proxy();
     let account = account::Account::load(&profile);
+    let ai = ai::Ai::load(&profile);
+    let snow = snow::Snow::load(&profile);
     if let Some(guard) = &mut guard {
         let opened = proxy.clone();
         guard.serve(move |url| {
@@ -658,6 +667,8 @@ fn main() {
         confirm_delete: String::new(),
         account,
         store: Default::default(),
+        ai,
+        snow,
         sync_due: None,
         down_dir: downloads_dir(),
         zoom_levels,

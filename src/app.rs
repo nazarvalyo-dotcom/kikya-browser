@@ -3,7 +3,7 @@
 
 use super::*;
 
-fn rect(x: u32, y: u32, w: u32, h: u32) -> Rect {
+pub(crate) fn rect(x: u32, y: u32, w: u32, h: u32) -> Rect {
     Rect {
         position: LogicalPosition::new(x as i32, y as i32).into(),
         size: LogicalSize::new(w, h).into(),
@@ -361,6 +361,9 @@ impl App {
         let (width, height) = w.size;
         let inset = Self::frame_inset(w);
         let inner_w = width.saturating_sub(inset * 2).max(10);
+        // The KanatAI panel takes the right side of the page area.
+        let side = self.ai.width(w.id, w.window.scale_factor(), inner_w);
+        let page_w = inner_w - side;
         let chrome_h = self.chrome_height(w);
         let chrome_rect = (inset, inset, inner_w, chrome_h);
         let chrome_rect_changed = w.last_chrome_rect != Some(chrome_rect);
@@ -394,6 +397,7 @@ impl App {
         let base_h = self.chrome_base_height(w);
         let content_y = inset + base_h;
         let content_h = height.saturating_sub(content_y + inset).max(10);
+        self.ai.set_bounds(w.id, inset + page_w, content_y, side, content_h);
         if !w.popup_open {
             w.chrome_raised = false;
         }
@@ -440,12 +444,12 @@ impl App {
             }
             let Some(engine) = &tab.engine else { continue };
             let visible = Some(tab.id) == active_id;
-            let want = (visible, inset as i32, content_y as i32, inner_w, content_h);
+            let want = (visible, inset as i32, content_y as i32, page_w, content_h);
             if tab.last_bounds == Some(want) {
                 continue;
             }
             engine.set_visible(visible);
-            engine.set_bounds(rect(inset, content_y, inner_w, content_h));
+            engine.set_bounds(rect(inset, content_y, page_w, content_h));
             tab.last_bounds = Some(want);
         }
     }
@@ -640,6 +644,7 @@ impl App {
                 "canBack": can_back,
                 "canForward": can_forward,
                 "bookmarked": bookmarked,
+                "kiko": self.ai.kiko_state(),
                 "findOpen": w.find_open,
                 "dlActive": dl_active,
                 "notice": self.notice,
@@ -680,7 +685,7 @@ impl App {
             "bookmarks" => render_link_list(self.bookmarks.iter()),
             "history" => render_link_list(self.history.iter().take(80)),
             "downloads" => self.render_downloads(),
-            "customize" => crate::theme::customize_panel_html(&self.theme),
+            "customize" => crate::theme::customize_panel_html(&self.theme) + &self.render_snow(),
             "extensions" => self.render_store() + &self.render_extensions(),
             "sync" => self.render_account() + &self.render_sync(),
             "profiles" => self.render_profiles(),
@@ -1266,7 +1271,7 @@ impl App {
             None
         };
         let chrome_h = self.base_chrome_height();
-        let html = CHROME_HTML.replace(
+        let html = CHROME_HTML.replace("/*__KIKO__*/", crate::ai::KIKO_JS).replace(
             "__KIKYA_NATIVE_DECOR__",
             if cfg!(windows) { "false" } else { "true" },
         );
@@ -1453,7 +1458,8 @@ impl App {
             .with_bounds(rect(
                 inset,
                 inset + chrome_h,
-                width.saturating_sub(inset * 2),
+                width.saturating_sub(inset * 2)
+                    - self.ai.width(wid, window.scale_factor(), width.saturating_sub(inset * 2)),
                 content_h,
             ))
             .with_initialization_script(init_script)
@@ -1656,7 +1662,7 @@ impl App {
         self.push_state(wid);
     }
 
-    fn create_tab(&mut self, wid: u64, url: Option<String>) -> u64 {
+    pub(crate) fn create_tab(&mut self, wid: u64, url: Option<String>) -> u64 {
         let Some(idx) = self.win_idx(wid) else { return 0 };
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let raw = url.unwrap_or_else(|| self.config.new_tab_target());
@@ -1734,6 +1740,8 @@ impl App {
             // Closing the last tab closes the window; the app exits when the
             // last window is gone (as in Chrome).
             let w = self.windows.remove(idx);
+            self.ai.forget_window(w.id);
+            self.snow.forget_window(w.id);
             Self::destroy_window(w);
             if self.windows.is_empty() {
                 self.commit_final_session(final_snapshot);
@@ -2847,6 +2855,8 @@ impl App {
             Some("sync_folder") | Some("sync_auto") => self.change_sync(&v),
             Some(t) if t.starts_with("account_") => self.account_action(&v),
             Some(t) if t.starts_with("store_") => self.store_action(&v),
+            Some("snow_set") => self.snow_action(&v),
+            Some("ai_toggle") => self.ai_toggle(wid, v.get("tab").and_then(Value::as_str)),
             Some("extension_open") => self.open_extension(wid, v["id"].as_str().unwrap_or("")),
             Some("clear_downloads") => {
                 self.downloads.retain(|d| d.status == "downloading");
@@ -3128,6 +3138,7 @@ impl App {
                 time: now,
             });
         }
+        self.kiko_mood(if ok { "happy" } else { "confused" });
         self.save_downloads();
         self.push_state_all();
     }
@@ -3468,6 +3479,7 @@ impl ApplicationHandler<AppEvent> for App {
             AppEvent::PageIpc(id, body) => self.handle_page_ipc(id, &body),
             AppEvent::Cloud(reply) => self.cloud_reply(*reply),
             AppEvent::Store(reply) => self.store_reply(*reply),
+            AppEvent::Ai(event) => self.ai_event(*event),
             AppEvent::Open(url) => {
                 if let Some(wid) = self.windows.first().map(|w| w.id) {
                     let window = self.windows[0].window.clone();
@@ -3658,6 +3670,9 @@ impl ApplicationHandler<AppEvent> for App {
             self.state_due = None;
             self.push_pending_now();
         }
+        if self.snow.due.is_some_and(|t| now >= t) {
+            self.snow_tick();
+        }
         if self.account.due.is_some_and(|t| now >= t) {
             self.cloud_sync();
         }
@@ -3676,7 +3691,7 @@ impl ApplicationHandler<AppEvent> for App {
             }
         }
         let mut next: Option<Instant> = None;
-        for t in [self.state_due, self.saves_due, self.tick_due, self.sync_due, self.account.due]
+        for t in [self.state_due, self.saves_due, self.tick_due, self.sync_due, self.account.due, self.snow.due]
             .into_iter()
             .flatten()
         {
